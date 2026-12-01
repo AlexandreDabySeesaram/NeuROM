@@ -11,6 +11,8 @@ can say *why* a stage or a run ended.
 
 from abc import ABC, abstractmethod
 
+import torch
+
 
 class StageCriterion(ABC):
     """Decides when one training stage has finished."""
@@ -24,6 +26,19 @@ class StageCriterion(ABC):
 
         Args:
             stage_index (int): Index of the stage the phase belongs to.
+        """
+
+    def observe(self, params):
+        """An optimizer step has just run; no-op by default.
+
+        The trainer calls it after every step, before :meth:`stop_reason`, so
+        a criterion can watch more than the loss (e.g. the gradient). The
+        ``.grad`` of ``params`` are those of the last closure call of the step:
+        the gradient at the start of the step for Adam, at the last point of
+        the line search for LBFGS.
+
+        Args:
+            params (list[torch.Tensor]): The parameters of the optimizer.
         """
 
     @abstractmethod
@@ -123,6 +138,66 @@ class Stagnation(StageCriterion):
         return None
 
 
+class GradientNorm(StageCriterion):
+    """Stop when the gradient norm, relative to its value at the start of the
+    phase, stays below ``tol``.
+
+    With ``g_k`` the gradient of the loss with respect to the optimizer's
+    parameters after step ``k`` (Euclidean norm over all of them, read from
+    their ``.grad`` by :meth:`observe`), an iteration is converged when
+    ``||g_k|| <= tol ||g_0||``, ``g_0`` the gradient of the first step of the
+    phase. Stops with:
+
+    * ``"grad_norm"`` after more than ``patience`` converged iterations in a
+      row;
+    * ``"max_iter"`` after ``max_iter`` iterations.
+
+    A relative test (Nocedal & Wright, ch. 3) does not depend on the scale of
+    the loss; ``g_0`` is the gradient where *this* phase starts, so for a final
+    LBFGS after Adam, ``tol`` measures what the phase gained, not the distance
+    to the initial guess of the run. With LBFGS, build the optimizer with
+    ``max_iter=1`` so that one step is one LBFGS iteration.
+
+    Args:
+        tol (float): Threshold on ``||g_k|| / ||g_0||``.
+        patience (int): Converged iterations tolerated in a row.
+        max_iter (int): Hard cap, so a stage always terminates.
+    """
+
+    def __init__(self, tol=1e-4, patience=5, max_iter=1000):
+        self.tol = tol
+        self.patience = patience
+        self.max_iter = max_iter
+        self.norms = []
+
+    def start(self, stage_index):
+        """Forget the norms of the previous phase.
+
+        Args:
+            stage_index (int): Index of the stage about to run.
+        """
+        self.norms = []
+
+    def observe(self, params):
+        grads = [p.grad.reshape(-1) for p in params if p.grad is not None]
+        self.norms.append(float(torch.cat(grads).norm()) if grads else 0.0)
+
+    def stop_reason(self, losses):
+        if len(losses) >= self.max_iter:
+            return "max_iter"
+        if not self.norms:
+            return None
+        threshold = self.tol * max(self.norms[0], 1e-30)
+        count = 0
+        for norm in reversed(self.norms):
+            if norm > threshold:
+                break
+            count += 1
+            if count > self.patience:
+                return "grad_norm"
+        return None
+
+
 class FixedIterations(StageCriterion):
     """Run exactly ``n_iter`` iterations per stage.
 
@@ -138,6 +213,49 @@ class FixedIterations(StageCriterion):
 
     def stop_reason(self, losses):
         return "n_iter" if len(losses) >= self.n_iter else None
+
+
+class MinIterations(StageCriterion):
+    """Never stop a stage before ``n_min`` iterations, then defer to ``criterion``.
+
+    Guards a convergence test such as :class:`Stagnation` against a transient
+    plateau early in a stage: the stage stops only once it has run at least
+    ``n_min`` iterations *and* ``criterion`` asks to stop, with the reason of
+    ``criterion``. The hard cap stays the ``max_iter`` of ``criterion``, e.g.::
+
+        MinIterations(Stagnation(tol=1e-4, patience=10, max_iter=5000), n_min=500)
+
+    Args:
+        criterion (StageCriterion): Criterion consulted from ``n_min``
+            iterations on.
+        n_min (int): Iterations run before ``criterion`` is consulted.
+    """
+
+    def __init__(self, criterion, n_min):
+        self.criterion = criterion
+        self.n_min = n_min
+
+    @property
+    def max_iter(self):
+        """The ``max_iter`` of the wrapped criterion, None if it has none."""
+        return getattr(self.criterion, "max_iter", None)
+
+    def start(self, stage_index):
+        """Forward the stage index to the wrapped criterion.
+
+        Args:
+            stage_index (int): Index of the stage about to run.
+        """
+        self.criterion.start(stage_index)
+
+    def observe(self, params):
+        """Forward the parameters to the wrapped criterion."""
+        self.criterion.observe(params)
+
+    def stop_reason(self, losses):
+        if len(losses) < self.n_min:
+            return None
+        return self.criterion.stop_reason(losses)
 
 
 class RelativeGain(EnrichmentCriterion):

@@ -1,9 +1,12 @@
+import torch
 import pytest
 
 from neurom.training import (
     AnyOf,
     FixedIterations,
+    GradientNorm,
     MaxStages,
+    MinIterations,
     RelativeGain,
     StageRecord,
     Stagnation,
@@ -94,6 +97,65 @@ def test_fixed_iterations():
     criterion = FixedIterations(3)
     assert criterion.stop_reason([1.0, 1.0]) is None
     assert criterion.stop_reason([1.0, 1.0, 1.0]) == "n_iter"
+
+
+def test_min_iterations_ignores_stagnation_before_n_min():
+    criterion = MinIterations(Stagnation(tol=1e-4, patience=0, no_improvement=None), n_min=4)
+    assert criterion.stop_reason([1.0, 1.0, 1.0]) is None
+    assert criterion.stop_reason([1.0, 1.0, 1.0, 1.0]) == "stagnated"
+
+
+def test_min_iterations_needs_the_wrapped_criterion_to_stop():
+    criterion = MinIterations(Stagnation(tol=1e-4, patience=0, no_improvement=None), n_min=2)
+    assert criterion.stop_reason([4.0, 3.0, 2.0]) is None
+
+
+def test_min_iterations_keeps_the_cap_and_the_stage_of_the_wrapped_criterion():
+    inner = Stagnation(tol=lambda m: 1e-1 if m == 0 else 1e-6, patience=0,
+                       no_improvement=None, max_iter=7)
+    criterion = MinIterations(inner, n_min=2)
+    assert criterion.max_iter == 7
+    criterion.start(1)
+    assert inner.stage_tol == 1e-6
+    assert criterion.stop_reason([1.0] * 7) == "max_iter"
+
+
+def _observed(criterion, norms):
+    """Feed `norms` to `criterion` as gradients of one parameter; return the losses."""
+    criterion.start(0)
+    for n in norms:
+        p = torch.zeros(1)
+        p.grad = torch.tensor([float(n)])
+        criterion.observe([p])
+    return [0.0] * len(norms)
+
+
+def test_gradient_norm_is_relative_to_the_first_step():
+    criterion = GradientNorm(tol=1e-2, patience=0)
+    assert criterion.stop_reason(_observed(criterion, [100.0, 2.0])) is None
+    assert criterion.stop_reason(_observed(criterion, [100.0, 0.5])) == "grad_norm"
+
+
+def test_gradient_norm_needs_more_than_patience_converged_steps():
+    criterion = GradientNorm(tol=1e-2, patience=1)
+    assert criterion.stop_reason(_observed(criterion, [100.0, 0.5])) is None
+    assert criterion.stop_reason(_observed(criterion, [100.0, 0.5, 0.5])) == "grad_norm"
+    assert criterion.stop_reason(_observed(criterion, [100.0, 0.5, 5.0, 0.5])) is None
+
+
+def test_gradient_norm_restarts_at_every_phase_and_caps():
+    criterion = GradientNorm(tol=1e-2, patience=0, max_iter=3)
+    _observed(criterion, [100.0, 0.5])
+    assert criterion.stop_reason(_observed(criterion, [1.0])) is None  # new g_0
+    assert criterion.stop_reason(_observed(criterion, [1.0, 1.0, 1.0])) == "max_iter"
+
+
+def test_gradient_norm_through_min_iterations():
+    inner = GradientNorm(tol=1e-2, patience=0)
+    criterion = MinIterations(inner, n_min=3)
+    losses = _observed(criterion, [100.0, 0.5])
+    assert inner.norms == [100.0, 0.5]
+    assert criterion.stop_reason(losses) is None
 
 
 # --- Usefulness ---------------------------------------------------------

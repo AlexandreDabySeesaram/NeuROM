@@ -281,7 +281,7 @@ class MeshNN(nn.Module):
 
 class InterpPara(nn.Module):
     """This class acts as the 1D interplation in the parametric space and therefore output a parameter mode in the Tensor Decomposition (TD) sens """
-    def __init__(self, mu_min, mu_max,N_mu):
+    def __init__(self, mu_min, mu_max,N_mu, h_specific = False):
         super(InterpPara, self).__init__()
         import numpy as np
         # super(InterpPara, self).__init__()
@@ -291,8 +291,15 @@ class InterpPara(nn.Module):
         self.N_mu = N_mu.int()
         self.n_elem = self.N_mu-1 # linear 1D discretisation of the parametric field
         # Parametric mesh coordinates
-        self.coordinates = nn.ParameterList([nn.Parameter(torch.tensor([[i]])) \
-                                             for i in torch.linspace(self.mu_min,self.mu_max,self.N_mu)])    
+
+        if h_specific:
+            s = torch.linspace(0.0, 1.0, self.N_mu)
+            nodes = self.mu_min * (self.mu_max / self.mu_min) ** s
+            self.coordinates = nn.ParameterList([nn.Parameter(x.view(1, 1).clone()) for x in nodes])
+        else:
+            self.coordinates = nn.ParameterList([nn.Parameter(torch.tensor([[i]])) \
+                                             for i in torch.linspace(self.mu_min,self.mu_max,self.N_mu)]) 
+        # print("coordinates = , ", [print(x[0][0]) for x in self.coordinates])
 
         ### Assembly layer 
         self.AssemblyLayer = nn.Linear(2*(self.n_elem),self.N_mu)
@@ -382,6 +389,7 @@ class NeuROM(nn.Module):
             self.n_modes_truncated+=1
         self.config = config
         self.n_para = len(ParametersList)
+
         match mesh.dimension:
             case '1':
                 match config["solver"]["IntegralMethod"]:   
@@ -393,8 +401,12 @@ class NeuROM(nn.Module):
                 self.Space_modes = nn.ModuleList([MeshNN_2D(mesh, n_components= 2) for i in range(self.n_modes)])
             case '3':
                 self.Space_modes = nn.ModuleList([MeshNN_3D(mesh, n_components= 3) for i in range(self.n_modes)])
-        self.Para_modes = nn.ModuleList([nn.ModuleList([InterpPara(Para[0], Para[1], Para[2]) for Para in ParametersList]) for i in range(self.n_modes)])
-        # Set BCs 
+
+        if "h_specific_sampling" in config["interpolation"]:
+            self.Para_modes = nn.ModuleList([nn.ModuleList([InterpPara(Para[0], Para[1], Para[2], Para[3] ) for Para in ParametersList]) for i in range(self.n_modes)])
+        else:
+            self.Para_modes = nn.ModuleList([nn.ModuleList([InterpPara(Para[0], Para[1], Para[2] ) for Para in ParametersList]) for i in range(self.n_modes)])
+            # Set BCs 
 
         if IndexesNon0BCs:
             # First modes get the Boundary conditions
@@ -1249,7 +1261,7 @@ class MeshNN_2D(nn.Module):
                             case 1:
                                 self.frozen_BC_node_IDs_y.append(IDs)   
                         self.values[IDs,self.ListOfDirichletsBCsNormals[i]] = ListOfDirichletsBCsValues[i]
-                        
+ 
                     else:
                         IDs = torch.tensor(self.DirichletBoundaryNodes[i], dtype=torch.int)
                         IDs = torch.unique(IDs.reshape(IDs.shape[0],-1))-1

@@ -19,9 +19,11 @@ from .PDE_Library import RHS, PotentialEnergy, \
                             InternalEnergy_2D_einsum_BiStiffness,\
                             InternalEnergy_1D, WeakEquilibrium_1D, InternalEnergy_2D_einsum_Bipara_NeoHookean,InternalEnergy_2D_einsum_Bipara_KirchhoffSaintVenant,InternalEnergy_2D_einsum_NeoHookean, InternalEnergy_2D_einsum_SaintVenantKirchhoff, \
                                 InternalEnergy_2_3D_einsum_Bipara, InternalEnergy_2_3D_einsum_Tripara, InternalEnergy_2_3D_einsum,\
-                                InternalEnergy_2D_einsum_hexa_para_fix, Hexa_mapping_non_vect, \
+                                InternalEnergy_2D_einsum_hexa_para, Hexa_mapping_non_vect, Hexa_mapping,\
                                     InternalEnergy_2D_einsum_hexa_2param, InternalEnergy_2D_einsum_hexa_4param, InternalEnergy_2D_einsum_hexa_strain_sampled,\
-                                    InternalEnergy_2D_multiscale, InternalEnergy_2D_einsum_hexa_NeoHookean_sampled
+                                    InternalEnergy_2D_einsum_hexa_NeoHookean_sampled, \
+                                        InternalEnergy_2D_einsum_hexa_NeoHookean_OCG_sampled, InternalEnergy_2D_einsum_NeoHookean_OCG,\
+                                        InternalEnergy_2D_einsum_hexa_NeoHookean_Stable_sampled, InternalEnergy_2D_einsum_NeoHookean_Stable
 
 def plot_everything(A,E,InitialCoordinates,Coordinates,
                     TrialCoordinates,AnalyticSolution,BeamModel,Coord_trajectories, error, error2):
@@ -95,7 +97,7 @@ def RandomSign():
 
 
 
-def Training_NeuROM(model, config, optimizer, Mat = 'NaN'):
+def Training_NeuROM(model, config, optimizer, Mat = 'NaN', refinement_level = 0):
     if config["interpolation"]["dimension"] == 1:
         A                   = config["geometry"]["A"]
         L                   = config["geometry"]["L"]
@@ -112,34 +114,39 @@ def Training_NeuROM(model, config, optimizer, Mat = 'NaN'):
 
     match config["solver"]["N_ExtraCoordinates"]:
         case 4:
-            Training_para_coordinates_1 = torch.linspace(
-                                                        config["parameters"]["para_1_min"],
-                                                        config["parameters"]["para_1_max"],
-                                                        config["parameters"]["N_samples_integration_1"]*config["parameters"]["N_para_1"], 
-                                                        dtype=model.float_config.dtype, 
-                                                        device=model.float_config.device,
-                                                        requires_grad=True
-                                                        )
-            Training_para_coordinates_1 = Training_para_coordinates_1[:, None]
+            if "h_specific_sampling" in config["interpolation"]:
+                coord = model.Para_modes[0][0].coordinates
+                nodes = torch.cat([c.detach().reshape(1) for c in coord]).to(
+                    dtype=model.float_config.dtype, device=model.float_config.device
+                )
+                nodes, _ = torch.sort(nodes)
 
-            # eps_xx_min, eps_xx_max = config["parameters"]["para_2_min"], config["parameters"]["para_2_max"]
-            # eps_xy_min, eps_xy_max = config["parameters"]["para_3_min"], config["parameters"]["para_3_max"]
-            # eps_yy_min, eps_yy_max = config["parameters"]["para_4_min"], config["parameters"]["para_4_max"]
+                # --- N_samples_integration_1 Gauss points strictly inside each element ---
+                n = config["parameters"]["N_samples_integration_1"]
+                xi, wi = numpy.polynomial.legendre.leggauss(n)
+                t = torch.tensor((xi + 1) / 2, dtype=nodes.dtype, device=nodes.device)
+                w = torch.tensor(wi / 2,       dtype=nodes.dtype, device=nodes.device)
 
-            # Ne = config["parameters"]["N_samples_integration_4"]  # number of random strain points
+                x_left = nodes[:-1]
+                width  = nodes[1:] - nodes[:-1]
 
-            # eps_xx = (eps_xx_max - eps_xx_min) * torch.rand(Ne, dtype=model.float_config.dtype, device = model.float_config.device) + eps_xx_min
-            # eps_xy = (eps_xy_max - eps_xy_min) * torch.rand(Ne, dtype=model.float_config.dtype, device = model.float_config.device) + eps_xy_min
-            # eps_yy = (eps_yy_max - eps_yy_min) * torch.rand(Ne, dtype=model.float_config.dtype, device = model.float_config.device) + eps_yy_min
+                Training_para_coordinates_1 = (x_left[:, None] + width[:, None] * t).reshape(-1).requires_grad_(True)
+                Training_para_weights_1     = (width[:, None] * w).reshape(-1)    # [N], sums to h_max - h_min
 
-            # eps_vals = torch.stack([eps_xx, eps_xy, eps_yy], dim=1)   # [Ne, 3]
+            else:
+                Training_para_coordinates_1 = torch.linspace(
+                                                            config["parameters"]["para_1_min"],
+                                                            config["parameters"]["para_1_max"],
+                                                            config["parameters"]["N_samples_integration_1"]*config["parameters"]["N_para_1"], 
+                                                            dtype=model.float_config.dtype, 
+                                                            device=model.float_config.device,
+                                                            requires_grad=True
+                                                            )
+                Training_para_weights_1 = None                                   # -> plain mean in the energy function
 
-            # Training_para_coordinates_list = nn.ParameterList(
-            #                                                     (
-            #                                                     Training_para_coordinates_1,
-            #                                                     eps_vals
-            #                                                     )
-            #                                                 )
+            Training_para_coordinates_1 = Training_para_coordinates_1[:, None]   # [N, 1] in both cases
+
+
 
             if config["training"]["random_sampling"]:
 
@@ -358,9 +365,19 @@ def Training_NeuROM(model, config, optimizer, Mat = 'NaN'):
     #         print("     FlagAddedMode_usefull = ", FlagAddedMode_usefull)
     #         break 
 
+    if "Annealing" in config["training"]:
+        if config["training"]["Annealing"] == 'cos':
+            scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
+                optimizer, T_0=50, T_mult=1, eta_min=5e-3
+            )
+
     if config["training"]["random_sampling"]:
-        loss_counter_max = 350
-        n_switch = 5
+
+        n_switch = config["training"]["Switch_sequence"][refinement_level]
+        loss_counter_max = config["training"]["Loss_sequence"][refinement_level]
+
+        print("n_switch = ", n_switch, ", loss_counter_max = ", loss_counter_max)
+
         stagnation_max = 5
     else:
         loss_counter_max = 100
@@ -375,14 +392,13 @@ def Training_NeuROM(model, config, optimizer, Mat = 'NaN'):
             break 
 
         if config["training"]["random_sampling"]:
+
             if epoch % n_switch == 0:
-                
                 perm_xx = torch.randperm(config["parameters"]["N_samples_integration_2"]*config["parameters"]["N_para_2"], device=model.float_config.device)
                 perm_xy = torch.randperm(config["parameters"]["N_samples_integration_3"]*config["parameters"]["N_para_3"], device=model.float_config.device)
                 perm_yy = torch.randperm(config["parameters"]["N_samples_integration_4"]*config["parameters"]["N_para_4"], device=model.float_config.device)
 
                 eps_vals = torch.stack([eps_xx[perm_xx], eps_xy[perm_xy],eps_yy[perm_yy],],dim=1)  # [Ne, 3]
-
 
                 Training_para_coordinates_list = nn.ParameterList(
                     (
@@ -405,7 +421,7 @@ def Training_NeuROM(model, config, optimizer, Mat = 'NaN'):
                                 loss = PotentialEnergyVectorisedParametric(model,A,Training_para_coordinates_list,model(Training_coordinates,Training_para_coordinates_list),Training_coordinates,RHS(Training_coordinates))
                     case 2:
                         # loss = InternalEnergy_2D_einsum_para(model,Mat.lmbda, Mat.mu,Training_para_coordinates_list)
-                        loss = InternalEnergy_2D_einsum_hexa_para_fix(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J, list_h)
+                        loss = InternalEnergy_2D_einsum_hexa_para(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J, list_h)
 
                         # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # 
             case 2:
@@ -451,7 +467,11 @@ def Training_NeuROM(model, config, optimizer, Mat = 'NaN'):
                     case "Hexa-Linear":
                         loss = InternalEnergy_2D_einsum_hexa_strain_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J) 
                     case "Hexa-NeoHook":
-                        loss = InternalEnergy_2D_einsum_hexa_NeoHookean_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J) 
+                        loss = InternalEnergy_2D_einsum_hexa_NeoHookean_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J, Training_para_weights_1) 
+                    case "Hexa-NeoHook-OCG":
+                        loss = InternalEnergy_2D_einsum_hexa_NeoHookean_OCG_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J) 
+                    case "Hexa-NeoHook-Stable":
+                        loss = InternalEnergy_2D_einsum_hexa_NeoHookean_Stable_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J) 
                     case "Hexa-Linear-full": 
                         loss = InternalEnergy_2D_einsum_hexa_4param(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J)
 
@@ -470,9 +490,12 @@ def Training_NeuROM(model, config, optimizer, Mat = 'NaN'):
                 if loss_decrease    >= 0:                                   # Check that loss decreases
                     Usefullness     +=1                                      # Increment usefullness of of the last added mode
                     if Usefullness>=15:                                     # Check if mode was usefull for more than 15 iterations in a raw
+                        if FlagAddedMode_usefull == False:
+                            print("     ---> Flag: AddedMode is usefull (loss not stagnating)")
                         FlagAddedMode_usefull = True                        # Flag stating that the new mode did help speeding-up the convergence
-     
 
+            if config["training"]["random_sampling"]:
+                stagnancy_counter = 0
 
             if loss_min > loss_current:  
                 loss_min    = loss_current
@@ -501,7 +524,11 @@ def Training_NeuROM(model, config, optimizer, Mat = 'NaN'):
         if config["interpolation"]["dimension"] ==1:
             model.SaveCoordinates()                                             # Save coordinates to check for collisions
         update_time_start           = time.time()
-        optimizer.step()                                                    # Update parameters
+        optimizer.step()        
+
+        if "Annealing" in config["training"]:
+            scheduler.step()
+                                                    # Update parameters
         if config["interpolation"]["dimension"] ==1:
             for m in range(model.n_modes_truncated):                            # Check for collisions
                 Collision_Check(model.Space_modes[m], model.Space_modes[m].coord_old, 1.0e-6)
@@ -519,6 +546,7 @@ def Training_NeuROM(model, config, optimizer, Mat = 'NaN'):
 
             if config["training"]["random_sampling"]:
                 if loss_counter >= with_new_mode-1:
+                    print("     No loss minimum with previous mode -> Current level finished")
                     break
                 loss_counter = 0
                 with_new_mode = 0
@@ -527,10 +555,16 @@ def Training_NeuROM(model, config, optimizer, Mat = 'NaN'):
             model.AddMode2Optimizer(optimizer)
             Addition_epoch_index = epoch
             FlagAddedMode           = True
-            FlagAddedMode_usefull   = False                                 # Flag stating that the new mode did help speeding-up the convergence
+            if config["training"]["random_sampling"]:
+                FlagAddedMode_usefull = True
+            else:
+                FlagAddedMode_usefull   = False                                 # Flag stating that the new mode did help speeding-up the convergence
             stagnancy_counter       = 0
             Usefullness             = 0
 
+            if "Annealing" in config["training"]:
+                scheduler.step(0)
+                
         if FlagAddedMode:
             if epoch == Addition_epoch_index+2:
                 model.UnfreezeTruncated()
@@ -552,7 +586,7 @@ def Training_NeuROM(model, config, optimizer, Mat = 'NaN'):
                                 model.training_recap["L2_error"].append((torch.norm(torch.sum(AnalyticParametricSolution(A,Training_para_coordinates_list,Training_coordinates.data,u0,uL)-model(Training_coordinates,Training_para_coordinates_list),dim=1)/numel_E).data)/(torch.norm(torch.sum(AnalyticParametricSolution(A,Training_para_coordinates_list,Training_coordinates.data,u0,uL),dim=1)/numel_E)))
                             case "Gaussian_quad":
                                 model.training_recap["L2_error"].append(1)
-        if (epoch+1) % 20 == 0:
+        if (epoch+1) % 50 == 0:
             if config["solver"]["N_ExtraCoordinates"] == 1 and config["interpolation"]["dimension"] == 1:
                 print(f'epoch {epoch+1} loss = {numpy.format_float_scientific(loss.item(), precision=5)} error = {numpy.format_float_scientific(100*model.training_recap["L2_error"][-1], precision=4)}% modes = {model.n_modes_truncated}')
             else:
@@ -869,7 +903,7 @@ def Training_NeuROM_FinalStageLBFGS(model,config, Mat = 'NaN', mapping = None):
                                     loss = PotentialEnergyVectorisedParametric(model,A,Training_para_coordinates_list,model(Training_coordinates,Training_para_coordinates_list),Training_coordinates,RHS(Training_coordinates))
                         case 2:
                             # loss = InternalEnergy_2D_einsum_para(model,Mat.lmbda, Mat.mu,Training_para_coordinates_list)
-                            loss = InternalEnergy_2D_einsum_hexa_para_fix(model,Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J, list_h)
+                            loss = InternalEnergy_2D_einsum_hexa_para(model,Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J, list_h)
                         case 3:
                             assert 0, "Single extra-parameter non implemented in 3D. Aborting."
                 case 2:
@@ -1408,17 +1442,6 @@ def Training_2D_Integral(model, optimizer, n_epochs, Mat, config, mapping = None
             optimizer.zero_grad()
             u_predicted,xg,detJ = model()
 
-
-            # if 'parameters' in config:
-            #     if 'x_0_x' in config['parameters']:
-
-            #         x0 = torch.tensor((config["parameters"]["x_0_x"],config["parameters"]["x_0_y"]))
-            #         eps_macro = torch.tensor(((config["parameters"]["eps_xx"],config["parameters"]["eps_xy"]),(config["parameters"]["eps_xy"],config["parameters"]["eps_yy"])))
-            #         x_aff = torch.unsqueeze(xg - x0,-1)
-            #         u_affine = torch.matmul(eps_macro, x_aff )
-            #         u_affine = torch.squeeze(u_affine,-1)
-            #         u_predicted = u_predicted + u_affine.T
-
             xg_new.append(xg)
             detJ_new.append(detJ)
 
@@ -1442,102 +1465,12 @@ def Training_2D_Integral(model, optimizer, n_epochs, Mat, config, mapping = None
                         if (mapping is None):
                             loss = torch.sum(0.5*InternalEnergy_2D_einsum(model, u_predicted,xg,Mat.lmbda, Mat.mu, config, model.mesh.dim, mapping)*torch.abs(detJ)) 
                         else:
+                            # if config["solver"]["multi_scale"] == True:
+                            #     loss = torch.sum(0.5*InternalEnergy_2D_multiscale(model, u_predicted, xg, Mat.lmbda, Mat.mu, config, model.mesh.dim, mapping)*torch.abs(detJ)) 
 
-                            if config["solver"]["multi_scale"] == True:
-                                loss = torch.sum(0.5*InternalEnergy_2D_multiscale(model, u_predicted, xg, Mat.lmbda, Mat.mu, config, model.mesh.dim, mapping)*torch.abs(detJ)) 
-
-                            else:
-                                mapping_J = mapping[2]
-                                loss = torch.sum(0.5*InternalEnergy_2D_einsum(model, u_predicted, xg, Mat.lmbda, Mat.mu, config, model.mesh.dim, mapping)*torch.abs(detJ)*torch.abs(mapping_J))                    
-                        
-                        # # # # # # # # # # # # # # # # # # # # # # # # # # # # 
-
-
-                    if config["interpolation"]["dimension"]==2:
-                        loss_Neumann_BC = 0
-
-                        for edges, i in zip(model.relation_BC_edges, range(len(model.relation_BC_edges))):
-
-                            t = model.relation_BC_values[i]
-                            normal_vectors = model.relation_BC_normal_vectors[i]
-
-
-                            if not (mapping is None) and config["solver"]["multi_scale"] == False:
-                                element_IDs = model.Element_ID_of_Neumann_edges[i]
-                                F = mapping[1]
-                                J = mapping[2]
-
-                                if len(t)==1:
-                                    for edge, n, element_id in zip(edges, normal_vectors, element_IDs):
-                        
-                                        ua_x = model.nodal_values.x_free[model.mapping_free_x[edge[0]-1]]
-                                        ub_x = model.nodal_values.x_free[model.mapping_free_x[edge[1]-1]]
-
-                                        ua_y = model.nodal_values.y_free[model.mapping_free_y[edge[0]-1]]
-                                        ub_y = model.nodal_values.y_free[model.mapping_free_y[edge[1]-1]]
-
-                                        F_mid = F[element_id]
-                                        J_mid = J[element_id]
-
-                                        # Transformation of normal vector
-                                        n = J_mid * (F_mid.inverse().T @ n)
-
-                                        tu = t[0]*n[0] * 0.5 * (ua_x + ub_x) + t[0]*n[1] * 0.5 * (ua_y + ub_y)
-                                        dx = torch.norm(model.coordinates_all[edge[1]-1] - model.coordinates_all[edge[0]-1])
-
-                                        loss_Neumann_BC = loss_Neumann_BC + tu*dx
-
-                                elif len(t)==2:
-                                    for edge, n, element_id in zip(edges, normal_vectors, element_IDs):
-
-                                        ua_x = model.nodal_values.x_free[model.mapping_free_x[edge[0]-1]]
-                                        ub_x = model.nodal_values.x_free[model.mapping_free_x[edge[1]-1]]
-
-                                        ua_y = model.nodal_values.y_free[model.mapping_free_y[edge[0]-1]]
-                                        ub_y = model.nodal_values.y_free[model.mapping_free_y[edge[1]-1]]
-
-                                        
-                                        F_mid = F[element_id]
-                                        J_mid = J[element_id]
-                                        
-                                        # surface Jacobian factor
-                                        scale = (J_mid * (F_mid.inverse().T @ n)).norm()
-                                        
-                                        tu = t[0] * 0.5 * (ua_x + ub_x) + t[1] * 0.5 * (ua_y + ub_y)
-                                        dx = torch.norm(model.coordinates_all[edge[1]-1] - model.coordinates_all[edge[0]-1])
-
-                                        loss_Neumann_BC = loss_Neumann_BC + tu*scale*dx
-
-                            else:
-                                if len(t)==2:
-                                    for edge, n in zip(edges, normal_vectors):
-
-                                        ua_x = model.nodal_values.x_free[model.mapping_free_x[edge[0]-1]]
-                                        ub_x = model.nodal_values.x_free[model.mapping_free_x[edge[1]-1]]
-
-                                        ua_y = model.nodal_values.y_free[model.mapping_free_y[edge[0]-1]]
-                                        ub_y = model.nodal_values.y_free[model.mapping_free_y[edge[1]-1]]
-                                        
-                                        tu = t[0] * 0.5 * (ua_x + ub_x) + t[1] * 0.5 * (ua_y + ub_y)
-                                        dx = torch.norm(model.coordinates_all[edge[1]-1] - model.coordinates_all[edge[0]-1])
-
-                                        loss_Neumann_BC = loss_Neumann_BC + tu*dx
-
-                                elif len(t)==1:
-                                    for edge, n in zip(edges, normal_vectors):
-
-                                        ua_x = model.nodal_values.x_free[model.mapping_free_x[edge[0]-1]]
-                                        ub_x = model.nodal_values.x_free[model.mapping_free_x[edge[1]-1]]
-
-                                        ua_y = model.nodal_values.y_free[model.mapping_free_y[edge[0]-1]]
-                                        ub_y = model.nodal_values.y_free[model.mapping_free_y[edge[1]-1]]
-
-                                        tu = t[0]*n[0] * 0.5 * (ua_x + ub_x) + t[0]*n[1] * 0.5 * (ua_y + ub_y)
-                                        dx = torch.norm(model.coordinates_all[edge[1]-1] - model.coordinates_all[edge[0]-1])
-
-                                        loss_Neumann_BC = loss_Neumann_BC + tu*dx
-                        
-                        loss = loss + loss_Neumann_BC
+                            # else:
+                            mapping_J = mapping[2]
+                            loss = torch.sum(0.5*InternalEnergy_2D_einsum(model, u_predicted, xg, Mat.lmbda, Mat.mu, config, model.mesh.dim, mapping)*torch.abs(detJ)*torch.abs(mapping_J))                    
 
                 case "NeoHookean":
                     if config["solver"]["volume_forces"] == True:
@@ -1549,13 +1482,110 @@ def Training_2D_Integral(model, optimizer, n_epochs, Mat, config, mapping = None
                             # print("NeoHook - mapping")
                             mapping_J = mapping[2]
                             loss = torch.sum(InternalEnergy_2D_einsum_NeoHookean(u_predicted,xg,Mat.lmbda, Mat.mu, config, mapping)*torch.abs(detJ)*torch.abs(mapping_J))
+                case "NeoHookean_OCG":
+                    if (mapping is None):
+                        loss = torch.sum(InternalEnergy_2D_einsum_NeoHookean_OCG(u_predicted,xg,Mat.lmbda, Mat.mu, config)*torch.abs(detJ))
+                    else:
+                        mapping_J = mapping[2]
+                        loss = torch.sum(InternalEnergy_2D_einsum_NeoHookean_OCG(u_predicted,xg,Mat.lmbda, Mat.mu, config, mapping)*torch.abs(detJ)*torch.abs(mapping_J))
+                case "NeoHookean_Stable":
+                    if (mapping is None):
+                        loss = torch.sum(InternalEnergy_2D_einsum_NeoHookean_Stable(u_predicted,xg,Mat.lmbda, Mat.mu, config)*torch.abs(detJ))
+                    else:
+                        mapping_J = mapping[2]
+                        loss = torch.sum(InternalEnergy_2D_einsum_NeoHookean_Stable(u_predicted,xg,Mat.lmbda, Mat.mu, config, mapping)*torch.abs(detJ)*torch.abs(mapping_J))
 
                 case "SaintVenntKirchhoff":
                     if config["solver"]["volume_forces"] == True:
                         loss = torch.sum((0.5*InternalEnergy_2D_einsum_SaintVenantKirchhoff(u_predicted,xg,Mat.lmbda, Mat.mu)-10*VolumeForcesEnergy_2D(u_predicted,theta = torch.tensor(0*torch.pi/2), rho = 1e-9))*torch.abs(detJ))
                     else:
                         loss = torch.sum(0.5*InternalEnergy_2D_einsum_SaintVenantKirchhoff(u_predicted,xg,Mat.lmbda, Mat.mu)*torch.abs(detJ))
-                    
+
+            if config["interpolation"]["dimension"]==2:
+                loss_Neumann_BC = 0
+
+                for edges, i in zip(model.relation_BC_edges, range(len(model.relation_BC_edges))):
+
+                    t = model.relation_BC_values[i]
+                    normal_vectors = model.relation_BC_normal_vectors[i]
+
+
+                    if not (mapping is None) and config["solver"]["multi_scale"] == False:
+                        element_IDs = model.Element_ID_of_Neumann_edges[i]
+                        F = mapping[1]
+                        J = mapping[2]
+
+                        if len(t)==1:
+                            for edge, n, element_id in zip(edges, normal_vectors, element_IDs):
+                
+                                ua_x = model.nodal_values.x_free[model.mapping_free_x[edge[0]-1]]
+                                ub_x = model.nodal_values.x_free[model.mapping_free_x[edge[1]-1]]
+
+                                ua_y = model.nodal_values.y_free[model.mapping_free_y[edge[0]-1]]
+                                ub_y = model.nodal_values.y_free[model.mapping_free_y[edge[1]-1]]
+
+                                F_mid = F[element_id]
+                                J_mid = J[element_id]
+
+                                # Transformation of normal vector
+                                n = J_mid * (F_mid.inverse().T @ n)
+
+                                tu = t[0]*n[0] * 0.5 * (ua_x + ub_x) + t[0]*n[1] * 0.5 * (ua_y + ub_y)
+                                dx = torch.norm(model.coordinates_all[edge[1]-1] - model.coordinates_all[edge[0]-1])
+
+                                loss_Neumann_BC = loss_Neumann_BC + tu*dx
+
+                        elif len(t)==2:
+                            for edge, n, element_id in zip(edges, normal_vectors, element_IDs):
+
+                                ua_x = model.nodal_values.x_free[model.mapping_free_x[edge[0]-1]]
+                                ub_x = model.nodal_values.x_free[model.mapping_free_x[edge[1]-1]]
+
+                                ua_y = model.nodal_values.y_free[model.mapping_free_y[edge[0]-1]]
+                                ub_y = model.nodal_values.y_free[model.mapping_free_y[edge[1]-1]]
+
+                                
+                                F_mid = F[element_id]
+                                J_mid = J[element_id]
+                                
+                                # surface Jacobian factor
+                                scale = (J_mid * (F_mid.inverse().T @ n)).norm()
+                                
+                                tu = t[0] * 0.5 * (ua_x + ub_x) + t[1] * 0.5 * (ua_y + ub_y)
+                                dx = torch.norm(model.coordinates_all[edge[1]-1] - model.coordinates_all[edge[0]-1])
+
+                                loss_Neumann_BC = loss_Neumann_BC + tu*scale*dx
+
+                    else:
+                        if len(t)==2:
+                            for edge, n in zip(edges, normal_vectors):
+
+                                ua_x = model.nodal_values.x_free[model.mapping_free_x[edge[0]-1]]
+                                ub_x = model.nodal_values.x_free[model.mapping_free_x[edge[1]-1]]
+
+                                ua_y = model.nodal_values.y_free[model.mapping_free_y[edge[0]-1]]
+                                ub_y = model.nodal_values.y_free[model.mapping_free_y[edge[1]-1]]
+                                
+                                tu = t[0] * 0.5 * (ua_x + ub_x) + t[1] * 0.5 * (ua_y + ub_y)
+                                dx = torch.norm(model.coordinates_all[edge[1]-1] - model.coordinates_all[edge[0]-1])
+
+                                loss_Neumann_BC = loss_Neumann_BC + tu*dx
+
+                        elif len(t)==1:
+                            for edge, n in zip(edges, normal_vectors):
+
+                                ua_x = model.nodal_values.x_free[model.mapping_free_x[edge[0]-1]]
+                                ub_x = model.nodal_values.x_free[model.mapping_free_x[edge[1]-1]]
+
+                                ua_y = model.nodal_values.y_free[model.mapping_free_y[edge[0]-1]]
+                                ub_y = model.nodal_values.y_free[model.mapping_free_y[edge[1]-1]]
+
+                                tu = t[0]*n[0] * 0.5 * (ua_x + ub_x) + t[0]*n[1] * 0.5 * (ua_y + ub_y)
+                                dx = torch.norm(model.coordinates_all[edge[1]-1] - model.coordinates_all[edge[0]-1])
+
+                                loss_Neumann_BC = loss_Neumann_BC + tu*dx
+                
+                loss = loss + loss_Neumann_BC     
             
             if config["solver"]["regul_term"] == True:
                 regul = torch.sum(1/torch.abs(detJ_small))
@@ -1664,7 +1694,7 @@ def Training_2D_Integral(model, optimizer, n_epochs, Mat, config, mapping = None
 
     return Loss_vect, (time_stop-time_start)
     
-def Training_2D_NeuROM(model, config, optimizer,Mat):
+def Training_2D_NeuROM(model, config, optimizer, Mat):
     n_epochs = model.Max_epochs
     # In the parameters space
     Training_para_coordinates_1         = torch.linspace(
@@ -1974,6 +2004,7 @@ def Training_2_3D_FEM(model, config, Mat, mapping = None):
     MaxElemSize         = config["interpolation"]["MaxElemSize2D"] # Initial value of max elem size from config file
     refinement_factor   = config["training"]["multiscl_refinment_cf"]
     max_refinement      = config["training"]["multiscl_max_refinment"]
+    name_sequence       = config["geometry"]["Name_sequence"]
 
     if numpy.isscalar(refinement_factor):
         refinement_list = [refinement_factor]*(max_refinement-1)
@@ -1981,13 +2012,15 @@ def Training_2_3D_FEM(model, config, Mat, mapping = None):
         refinement_list = refinement_factor
         max_refinement = len(refinement_list)+1
 
-    print("refinement_list ", refinement_list)
-    print("max_refinement ", max_refinement)
-    print()
-
     import meshio
     while n_refinement < max_refinement and not stagnation:
         print(f"* Refinement level: {n_refinement}\n")
+        if n_refinement>0 and not (mapping is None):
+            _,xg,_ = model()
+            u, F, J, J_export = Hexa_mapping(model.mesh, xg, mapping[3], mapping[4])
+            J = torch.tensor(J)
+            mapping = [u,F,J, mapping[3], mapping[4]]
+
         n_refinement        +=1
 
         if config["training"]["optimizer"] == "adam":
@@ -2071,24 +2104,49 @@ def Training_2_3D_FEM(model, config, Mat, mapping = None):
                     stagnation   = True
             else:
                 max_eps_old      = max_eps
+
         if n_refinement < max_refinement and not stagnation:
 
-            MaxElemSize      = MaxElemSize/refinement_list[n_refinement-1]  # Update max elem size
-            print("MaxElemSize ", MaxElemSize)
+            # # # # # # # # # # # # # # # # # # # # # # # # # 
+            if config["geometry"]["Name"].startswith("Hexa"):
 
-            Mesh_object_fine = pre.Mesh( config["geometry"]["Name"],                    # Create the mesh object
-                                         MaxElemSize, 
-                                         config["interpolation"]["order"], 
-                                         config["interpolation"]["dimension"], 
-                                         welcome = False)
-            Mesh_object_fine.AddBorders( config["Borders"]["Borders"])
-            Mesh_object_fine.AddBCs(     config["geometry"]["Volume_element"],
+                Mesh_object_fine = pre.Mesh( 
+                                    'Hexa_'+str(name_sequence[n_refinement]),                 # Create the mesh object
+                                    MaxElemSize, 
+                                    config["interpolation"]["order"], 
+                                    config["interpolation"]["dimension"],
+                                    welcome = False
+                            )
+
+                Mesh_object_fine.AddBordersHexa(config["Borders"]["Borders"])
+                Mesh_object_fine.AddBCs(                                                         # Include Boundary physical domains infos (BCs+volume)
+                                    config["geometry"]["Volume_element"],
                                     [],
-                                    config["DirichletDictionryList"])                   
-            Mesh_object_fine.MeshGeo()                                                       
-            Mesh_object_fine.ReadMesh()   
-            Mesh_object_fine.ExportMeshVtk()
-            List_elems          = torch.arange(0,Mesh_object_fine.NElem,dtype=torch.int)
+                                    config["DirichletDictionryList"]
+                        )                       
+
+                Mesh_object_fine.ReadMeshHexa()                                                      # Parse the .msh file
+                Mesh_object_fine.ExportMeshVtk()
+            else:
+                MaxElemSize      = MaxElemSize/refinement_list[n_refinement-1]  # Update max elem size
+                print("MaxElemSize ", MaxElemSize)
+
+                Mesh_object_fine = pre.Mesh( config["geometry"]["Name"],                    # Create the mesh object
+                                            MaxElemSize, 
+                                            config["interpolation"]["order"], 
+                                            config["interpolation"]["dimension"], 
+                                            welcome = False)
+                Mesh_object_fine.AddBorders( config["Borders"]["Borders"])
+                Mesh_object_fine.AddBCs(     config["geometry"]["Volume_element"],
+                                        [],
+                                        config["DirichletDictionryList"])                   
+                Mesh_object_fine.MeshGeo()                                                       
+                Mesh_object_fine.ReadMesh()   
+                Mesh_object_fine.ExportMeshVtk()
+                List_elems          = torch.arange(0,Mesh_object_fine.NElem,dtype=torch.int)
+
+            # # # # # # # # # # # # # # # # # # # # # # # # # 
+
             
             match Mesh_object_fine.dim:
                 case 2:
@@ -2187,70 +2245,68 @@ def Training_NeuROM_multi_level(model, config, Mat = 'NaN', mapping = None):
     import meshio
     while n_refinement < config["training"]["multiscl_max_refinment"]:
         print(f"* Refinement level: {n_refinement}\n")
-        n_refinement            +=1
 
         if config["solver"]["Problem"] == "AngleStiffnessNeoHookean":
             model.lagrange = nn.Parameter(torch.tensor(1, requires_grad=True, dtype = model.float_config.dtype, device = model.float_config.device))
 
         optimizer = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=config["training"]["learning_rate"])
+
         match config["interpolation"]["dimension"]:
             case 1:
                 Training_NeuROM(model,config,optimizer)                 # First stage of training (ADAM)
                 Training_NeuROM_FinalStageLBFGS(model,config)           # Second stage of training (LBFGS)
             case 2:
-                Training_NeuROM(model, config, optimizer, Mat)          # First stage of training (ADAM)
+                Training_NeuROM(model, config, optimizer, Mat, n_refinement)          # First stage of training (ADAM)
                 # Training_NeuROM_FinalStageLBFGS(model,config, Mat)      # Second stage of training (LBFGS)
             case 3:
                 Training_NeuROM(model, config, optimizer, Mat)          # First stage of training (ADAM)
                 Training_NeuROM_FinalStageLBFGS(model,config, Mat)      # Second stage of training (LBFGS)
-        print("After training grid 1 ")#DEBUG
 
-        if n_refinement < config["training"]["multiscl_max_refinment"]:
-            
+        n_refinement            +=1
+
+        if n_refinement<config["training"]["multiscl_max_refinment"]:
             # # # # # # # # # # # # # # # # # # # # # # # # # 
+ 
+            if config["geometry"]["Name"].startswith("Hexa"):
+                Mesh_object_fine = pre.Mesh( 
+                                    'Hexa_'+str(name_sequence[n_refinement]),                 # Create the mesh object
+                                    MaxElemSize, 
+                                    config["interpolation"]["order"], 
+                                    config["interpolation"]["dimension"],
+                                    welcome = False
 
-            # Multi level - generate mesh 
+                            )
 
-            # MaxElemSize      = MaxElemSize/config["training"]["multiscl_refinment_cf"]  # Update max elem size
+                Mesh_object_fine.AddBordersHexa(config["Borders"]["Borders"])
+                Mesh_object_fine.AddBCs(                                                         # Include Boundary physical domains infos (BCs+volume)
+                                    config["geometry"]["Volume_element"],
+                                    Excluded,
+                                    config["DirichletDictionryList"]
+                        )                       
 
-            # Mesh_object_fine = pre.Mesh( 
-            #                         config["geometry"]["Name"],                 # Create the mesh object
-            #                         MaxElemSize, 
-            #                         config["interpolation"]["order"], 
-            #                         config["interpolation"]["dimension"],
-            #                         welcome = False
-            #                 )
-            
-            # Mesh_object_fine.AddBorders(config["Borders"]["Borders"])
-            # Mesh_object_fine.AddBCs(                                                         # Include Boundary physical domains infos (BCs+volume)
-            #                                 config["geometry"]["Volume_element"],
-            #                                 Excluded,
-            #                                 config["DirichletDictionryList"]
-            #                     )                   
-            # Mesh_object_fine.MeshGeo()                                                       # Mesh the .geo file if .msh does not exist
-            # Mesh_object_fine.ReadMesh()                                                      # Parse the .msh file
+                Mesh_object_fine.ReadMeshHexa()                                                      # Parse the .msh file
+                Mesh_object_fine.ExportMeshVtk()
 
-            # # # # # # # # # # # # # # # # # # # # # # # # # 
-            config["geometry"]["Name"] = 'Hexa_'+str(name_sequence[n_refinement-1])
 
-            Mesh_object_fine = pre.Mesh( 
-                                config["geometry"]["Name"],                 # Create the mesh object
-                                MaxElemSize, 
-                                config["interpolation"]["order"], 
-                                config["interpolation"]["dimension"],
-                                welcome = False
+            else:
+                MaxElemSize      = MaxElemSize/config["training"]["multiscl_refinment_cf"]  # Update max elem size
 
-                        )
-
-            Mesh_object_fine.AddBordersHexa(config["Borders"]["Borders"])
-            Mesh_object_fine.AddBCs(                                                         # Include Boundary physical domains infos (BCs+volume)
-                                config["geometry"]["Volume_element"],
-                                Excluded,
-                                config["DirichletDictionryList"]
-                    )                       
-
-            Mesh_object_fine.ReadMeshHexa()                                                      # Parse the .msh file
-            Mesh_object_fine.ExportMeshVtk()
+                Mesh_object_fine = pre.Mesh( 
+                                        config["geometry"]["Name"],                 # Create the mesh object
+                                        MaxElemSize, 
+                                        config["interpolation"]["order"], 
+                                        config["interpolation"]["dimension"],
+                                        welcome = False
+                                )
+                
+                Mesh_object_fine.AddBorders(config["Borders"]["Borders"])
+                Mesh_object_fine.AddBCs(                                                         # Include Boundary physical domains infos (BCs+volume)
+                                                config["geometry"]["Volume_element"],
+                                                Excluded,
+                                                config["DirichletDictionryList"]
+                                    )                   
+                Mesh_object_fine.MeshGeo()                                                       # Mesh the .geo file if .msh does not exist
+                Mesh_object_fine.ReadMesh() 
             
             # # # # # # # # # # # # # # # # # # # # # # # # # 
 
@@ -2267,7 +2323,25 @@ def Training_NeuROM_multi_level(model, config, Mat = 'NaN', mapping = None):
                 Mesh_object_fine.AssemblyMatrix() 
             match config["solver"]["N_ExtraCoordinates"]:
                 case 4:
-                    ParameterHypercube = torch.tensor([ [   config["parameters"]["para_1_min"],
+                    if "h_specific_sampling" in config["interpolation"]:
+                        ParameterHypercube = torch.tensor([ [   config["parameters"]["para_1_min"],
+                                                                config["parameters"]["para_1_max"],
+                                                                config["parameters"]["N_para_1"],
+                                                                True],
+                                                            [   config["parameters"]["para_2_min"],
+                                                                config["parameters"]["para_2_max"],
+                                                                config["parameters"]["N_para_2"],
+                                                                False,],
+                                                            [   config["parameters"]["para_3_min"],
+                                                                config["parameters"]["para_3_max"],
+                                                                config["parameters"]["N_para_3"],
+                                                                False],
+                                                            [   config["parameters"]["para_4_min"],
+                                                                config["parameters"]["para_4_max"],
+                                                                config["parameters"]["N_para_4"],
+                                                                False]])
+                    else:
+                        ParameterHypercube = torch.tensor([ [   config["parameters"]["para_1_min"],
                                                             config["parameters"]["para_1_max"],
                                                             config["parameters"]["N_para_1"]],
                                                         [   config["parameters"]["para_2_min"],
@@ -2334,6 +2408,7 @@ def Training_NeuROM_multi_level(model, config, Mat = 'NaN', mapping = None):
                                         Max_epochs = config["training"]["n_epochs"], 
                                         learning_rate = config["training"]["learning_rate"])
             model.train()
+
     try:
         return model, Mesh_object_fine
     except:

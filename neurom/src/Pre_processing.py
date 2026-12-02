@@ -97,7 +97,8 @@ class Mesh:
         self.order          = str(order)
         self.dimension      = str(dimension)
         self.name           = name
-        self.name_mesh      = self.name+'_order_'+self.order+'_'+self.h_max_str+'.msh'
+        self.name_mesh      = self.name +'.msh'                #+'_order_'+self.order+'_'+self.h_max_str+'.msh'
+        print("self.name_mesh = ", self.name_mesh)
         self.name_geo       = self.name+'.geo'
         self.borders_exist  = False
         if not os.path.isdir("Results"):

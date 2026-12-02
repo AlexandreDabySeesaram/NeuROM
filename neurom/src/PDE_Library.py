@@ -499,7 +499,7 @@ InternalEnergy_2D_einsum = InternalEnergy_2_3D_einsum
 
 
 
-def get_lin_h_values(x, h_range=[0.1, 0.35]):
+def get_reverse_lin_h_values(x, h_range=[0.1, 0.35]):
     y = x[:, 1]
     
     y_min = y.min()
@@ -513,7 +513,7 @@ def get_lin_h_values(x, h_range=[0.1, 0.35]):
     
     return h
 
-def get_reverse_lin_h_values(x, h_range=[0.1, 0.35]):
+def get_lin_h_values(x, h_range=[0.1, 0.35]):
 
     y = x[:, 1]
 
@@ -578,50 +578,50 @@ def prep_parameters(h_value, eps_val_xx, eps_val_xy, eps_val_yy):
                                     # [..., 3]
 
 
-def InternalEnergy_2D_multiscale(model, u, x, lmbda, mu, config, dim = 2, mapping = None):
+# def InternalEnergy_2D_multiscale(model, u, x, lmbda, mu, config, dim = 2, mapping = None):
     
-    micro_ROM = mapping[0]
-    micro_ROM.train()
+#     micro_ROM = mapping[0]
+#     micro_ROM.train()
 
-    h_values = get_lin_h_values(x)
+#     h_values = get_lin_h_values(x)
 
-    macro_eps_full = Strain_full(u,x) # xx, xy, yx, yy
+#     macro_eps_full = Strain_full(u,x) # xx, xy, yx, yy
 
-    micro_results = get_micro_stress(micro_ROM, h_values, macro_eps_full, lmbda, mu)
+#     micro_results = get_micro_stress(micro_ROM, h_values, macro_eps_full, lmbda, mu)
 
-    sigma = micro_results["sigma_avg"]      # [N_xg, 2, 2]
+#     sigma = micro_results["sigma_avg"]      # [N_xg, 2, 2]
 
-    # ============================================================
-    # Build macro strain tensor
-    # ============================================================
+#     # ============================================================
+#     # Build macro strain tensor
+#     # ============================================================
 
-    N = macro_eps_full.shape[0]
+#     N = macro_eps_full.shape[0]
 
-    eps_macro = torch.zeros(
-        (N, 2, 2),
-        dtype=macro_eps_full.dtype,
-        device=macro_eps_full.device,
-    )
+#     eps_macro = torch.zeros(
+#         (N, 2, 2),
+#         dtype=macro_eps_full.dtype,
+#         device=macro_eps_full.device,
+#     )
 
-    eps_macro[:, 0, 0] = macro_eps_full[:, 0]
-    eps_macro[:, 0, 1] = macro_eps_full[:, 1]
-    eps_macro[:, 1, 0] = macro_eps_full[:, 2]
-    eps_macro[:, 1, 1] = macro_eps_full[:, 3]
+#     eps_macro[:, 0, 0] = macro_eps_full[:, 0]
+#     eps_macro[:, 0, 1] = macro_eps_full[:, 1]
+#     eps_macro[:, 1, 0] = macro_eps_full[:, 2]
+#     eps_macro[:, 1, 1] = macro_eps_full[:, 3]
 
-    # if torch.max(eps_macro)>0.3
-    print("max = ", torch.max(eps_macro))
-    # if torch.min(eps_macro)><-0.3
-    print("min = ", torch.min(eps_macro))
-    print()
-    # ============================================================
-    # Energy density
-    # ============================================================
+#     # if torch.max(eps_macro)>0.3
+#     print("max = ", torch.max(eps_macro))
+#     # if torch.min(eps_macro)><-0.3
+#     print("min = ", torch.min(eps_macro))
+#     print()
+#     # ============================================================
+#     # Energy density
+#     # ============================================================
 
-    energy_density = torch.einsum(
-        "nij,nij->n",
-        sigma,
-        eps_macro
-    )
+#     energy_density = torch.einsum(
+#         "nij,nij->n",
+#         sigma,
+#         eps_macro
+#     )
 
     return energy_density
 
@@ -873,6 +873,50 @@ def get_micro_stress(micro_ROM, h_values, macro_eps_full, lmbda, mu):
 def InternalEnergy_2D_einsum_NeoHookean(u,x,lmbda, mu, config, mapping=None):
 
     grad_u =  grad_u_2D(u,x)
+
+    # Default is Identity (no macro strain)
+    F_macro = torch.eye(2, dtype=u.dtype, device=u.device).unsqueeze(0) 
+    
+    if 'parameters' in config:
+        e_xx = config["parameters"].get("eps_xx", 0.0)
+        e_yy = config["parameters"].get("eps_yy", 0.0)
+        e_xy = config["parameters"].get("eps_xy", 0.0)
+        
+        # F_macro = I + eps_macro
+        F_macro = torch.tensor([
+            [1.0 + e_xx, e_xy],
+            [e_xy, 1.0 + e_yy]
+        ], dtype=u.dtype, device=u.device).unsqueeze(0)
+
+    # 3. Domain Mapping 
+    if mapping is not None:
+        # F_map is the deformation gradient of the geometry mapping (dx/dX)
+        list_F_map = mapping[1]
+        F_map = torch.stack(list_F_map) # [N, 2, 2]
+        F_map_inv = torch.linalg.inv(F_map)
+        
+        # Total F = F_macro + (grad_u_star_reference * F_map_inv)
+        F = F_macro + torch.bmm(grad_u, F_map_inv)
+        
+    else:
+        F = F_macro + grad_u
+
+    C = torch.einsum('eki,ekj->eij',F,F)
+    J = torch.linalg.det(F)
+    tr = torch.einsum('eii->e',C)
+
+    # if J.min().item()<0:
+    #     print(f"min J: {J.min().item():.3e}")
+
+    W_e = 0.5*mu*(tr-2-2*torch.log(torch.abs(J))) + 0.5*(lmbda*(J-1)**2) 
+
+    return W_e
+
+
+
+def InternalEnergy_2D_einsum_NeoHookean_OCG(u,x,lmbda, mu, config, mapping=None):
+
+    grad_u =  grad_u_2D(u,x)
     Green_lagrange_tensor = Green_lagrange(grad_u)
     Id = torch.eye(2,dtype=Green_lagrange_tensor.dtype, device=Green_lagrange_tensor.device)
 
@@ -907,10 +951,54 @@ def InternalEnergy_2D_einsum_NeoHookean(u,x,lmbda, mu, config, mapping=None):
     J = torch.linalg.det(F)
     tr = torch.einsum('eii->e',C)
 
+    if J.min().item()<0:
+        print(f"min J: {J.min().item():.3e}")
 
-    W_e = 0.5*mu*(tr-2-2*torch.log(torch.abs(J))) + 0.5*(lmbda*(J-1)**2) 
+    W_e = 0.5*mu*(tr - 2 - 2*torch.log(torch.abs(J))) + 0.25*lmbda*(J**2 - 1 - 2*torch.log(torch.abs(J)))
+    return W_e
+
+def InternalEnergy_2D_einsum_NeoHookean_Stable(u,x,lmbda, mu, config, mapping=None):
+
+    grad_u =  grad_u_2D(u,x)
+    Green_lagrange_tensor = Green_lagrange(grad_u)
+    Id = torch.eye(2,dtype=Green_lagrange_tensor.dtype, device=Green_lagrange_tensor.device)
+
+    # Default is Identity (no macro strain)
+    F_macro = torch.eye(2, dtype=u.dtype, device=u.device).unsqueeze(0) 
+    
+    if 'parameters' in config:
+        e_xx = config["parameters"].get("eps_xx", 0.0)
+        e_yy = config["parameters"].get("eps_yy", 0.0)
+        e_xy = config["parameters"].get("eps_xy", 0.0)
+        
+        # F_macro = I + eps_macro
+        F_macro = torch.tensor([
+            [1.0 + e_xx, e_xy],
+            [e_xy, 1.0 + e_yy]
+        ], dtype=u.dtype, device=u.device).unsqueeze(0)
+
+    # 3. Domain Mapping 
+    if mapping is not None:
+        # F_map is the deformation gradient of the geometry mapping (dx/dX)
+        list_F_map = mapping[1]
+        F_map = torch.stack(list_F_map) # [N, 2, 2]
+        F_map_inv = torch.linalg.inv(F_map)
+        
+        # Total F = F_macro + (grad_u_star_reference * F_map_inv)
+        F = F_macro + torch.bmm(grad_u, F_map_inv)
+        
+    else:
+        F = F_macro + grad_u
+
+    C = torch.einsum('eki,ekj->eij',F,F)
+    J = torch.linalg.det(F)
+    tr = torch.einsum('eii->e',C)
+
+    W_e = 0.5*mu*(tr-2) -mu*(J-1) + ((mu+lmbda)/2)*(J-1)**2
 
     return W_e
+
+
 
 def InternalEnergy_2D_einsum_SaintVenantKirchhoff(u,x,lmbda, mu):
     grad_u =  grad_u_2D(u,x)
@@ -1323,10 +1411,6 @@ def InternalEnergy_2D_einsum_hexa_4param(
     # ============================================================
     return E_p.mean()
 
-#
-#
-
-
 
 
 
@@ -1491,7 +1575,7 @@ def InternalEnergy_2D_einsum_hexa_strain_sampled(
 
 
 def InternalEnergy_2D_einsum_hexa_NeoHookean_sampled(
-    model, lmbda, mu, parameters, config, list_F, list_J):
+    model, lmbda, mu, parameters, config, list_F, list_J, h_weights=None):
 
     """
     Internal energy for Neo-Hookean material averaged over parametric space.
@@ -1512,9 +1596,11 @@ def InternalEnergy_2D_einsum_hexa_NeoHookean_sampled(
     # ============================================================
     Space_modes, xg_modes = [], []
     for m in range(Nm):
-        u_m, xg_m, _ = model.Space_modes[m]()
+        u_m, xg_m, detJ_m = model.Space_modes[m]()
         Space_modes.append(u_m)
         xg_modes.append(xg_m)
+        if m == 0:
+            detJ_raw = detJ_m
 
     # eps_full: [Nx, 4, Nm] (components: du/dx, du/dy, dv/dx, dv/dy)
     eps_full_list = [Strain_full(Space_modes[m], xg_modes[m]) for m in range(Nm)]
@@ -1593,6 +1679,257 @@ def InternalEnergy_2D_einsum_hexa_NeoHookean_sampled(
     # ============================================================
     # 7. Integration & Averaging
     # ============================================================
+    J_x = torch.abs(detJ_raw)
+    
+    # Jm is the geometry mapping Jacobian [Nx, Nh]
+    Jm = torch.abs(torch.tensor(list_J, dtype=dtype, device=device))
+
+    # Perform integration (W_e * dV)
+    # [Nx, Nh, Ne] * [Nx, 1, 1] * [Nx, Nh, 1]
+    integrand = W_e * J_x.view(-1, 1, 1) * Jm.unsqueeze(-1)
+
+    # Sum over spatial points (integral), then average over Nh and Ne
+    E_p = integrand.sum(dim=0)  # Shape: [Nh, Ne]
+
+    if h_weights is not None:
+        E_p_h = (E_p * h_weights[:, None]).sum(dim=0) / h_weights.sum()   # [Ne]
+    else:
+        E_p_h = E_p
+
+    return E_p_h.mean()
+    
+
+
+def InternalEnergy_2D_einsum_hexa_NeoHookean_OCG_sampled(
+    model, lmbda, mu, parameters, config, list_F, list_J):
+
+    """
+    Internal energy for Neo-Hookean material averaged over parametric space.
+    Corrected for Nx, Nh, Ne, 2, 2 broadcasting.
+    """
+    # ============================================================
+    # 0. Parameters & Setup
+    # ============================================================
+    h_vals  = parameters[0][:, 0]      # [Nh]
+    eps_vals = parameters[1]           # [Ne, 3] -> [eps_xx, eps_xy, eps_yy]
+
+    Nh, Ne = h_vals.shape[0], eps_vals.shape[0]
+    Nm = model.n_modes_truncated
+    dtype, device = h_vals.dtype, h_vals.device
+
+    # ============================================================
+    # 1. Spatial modes & Gradients
+    # ============================================================
+    Space_modes, xg_modes = [], []
+    for m in range(Nm):
+        u_m, xg_m, _ = model.Space_modes[m]()
+        Space_modes.append(u_m)
+        xg_modes.append(xg_m)
+
+    # eps_full: [Nx, 4, Nm] (components: du/dx, du/dy, dv/dx, dv/dy)
+    eps_full_list = [Strain_full(Space_modes[m], xg_modes[m]) for m in range(Nm)]
+    eps_full = torch.stack(eps_full_list, dim=2) 
+
+    # grad_u_spatial: [Nx, Nm, 2, 2]
+    grad_u_spatial = torch.stack([
+        torch.stack([eps_full[:,0,:], eps_full[:,1,:]], dim=1),
+        torch.stack([eps_full[:,2,:], eps_full[:,3,:]], dim=1)
+    ], dim=1).permute(0, 3, 1, 2)
+
+    # ============================================================
+    # 2. Parametric coefficients [Nm, Nh] or [Nm, Ne]
+    # ============================================================
+    lambda_h = torch.stack([model.Para_modes[m][0](h_vals[:, None]).squeeze(-1) for m in range(Nm)])
+    lambda_xx = torch.stack([model.Para_modes[m][1](eps_vals[:, 0:1]).squeeze(-1) for m in range(Nm)])
+    lambda_xy = torch.stack([model.Para_modes[m][2](eps_vals[:, 1:2]).squeeze(-1) for m in range(Nm)])
+    lambda_yy = torch.stack([model.Para_modes[m][3](eps_vals[:, 2:3]).squeeze(-1) for m in range(Nm)])
+
+    # ============================================================
+    # 3. Modal superposition 
+    # ============================================================
+    # grad_u_star: [Nx, Nh, Ne, 2, 2]
+    grad_u_star = torch.einsum(
+        "xmij, mh, me, me, me -> xheij",
+        grad_u_spatial, lambda_h, lambda_xx, lambda_xy, lambda_yy
+    )
+
+    # ============================================================
+    # 4. Mapping & Total Deformation Gradient
+    # ============================================================
+    # list_F is list of lists, F_map: [Nx, Nh, 2, 2]
+    F_map = torch.stack([torch.stack(Fx) for Fx in list_F])
+    # F_map_inv: [Nx, Nh, 1, 2, 2] (unsqueeze to broadcast over Ne)
+    F_map_inv = torch.linalg.inv(F_map).unsqueeze(2)
+    
+    # Push-forward: grad_u_phys = grad_u_star @ F_map_inv
+    # grad_u_star is [Nx, Nh, Ne, 2, 2], F_map_inv is [Nx, Nh, 1, 2, 2]
+    grad_u_phys = torch.matmul(grad_u_star, F_map_inv)
+
+    # Construct F_macro: [Ne, 2, 2]
+    e_xx, e_xy, e_yy = eps_vals[:, 0], eps_vals[:, 1], eps_vals[:, 2]
+    row1 = torch.stack([1.0 + e_xx, e_xy], dim=1)
+    row2 = torch.stack([e_xy, 1.0 + e_yy], dim=1)
+    F_macro_base = torch.stack([row1, row2], dim=1) 
+
+    # F_macro_reshaped: [1, 1, Ne, 2, 2]
+    F_macro_reshaped = F_macro_base.view(1, 1, Ne, 2, 2)
+
+    # Total Deformation Gradient F: [Nx, Nh, Ne, 2, 2]
+    F = grad_u_phys + F_macro_reshaped
+
+    # ============================================================
+    # 5. Neo-Hookean Kinematics
+    # ============================================================
+    # Right Cauchy-Green C = F^T * F -> [Nx, Nh, Ne, 2, 2]
+    C = torch.matmul(F.transpose(-1, -2), F)
+    
+    # Determinant J and Trace of C -> [Nx, Nh, Ne]
+    J = torch.linalg.det(F)
+    trC = C[..., 0, 0] + C[..., 1, 1]
+
+    # ============================================================
+    # 6. Strain Energy Density
+    # ============================================================
+    logJ = torch.log(torch.abs(J))
+    
+    # W_e: [Nx, Nh, Ne]
+    W_e = 0.5 * mu * (trC - 2 - 2 * logJ) + 0.25 * lmbda * (J**2 - 1 - 2*logJ)
+
+
+    # ============================================================
+    # 7. Integration & Averaging
+    # ============================================================
+    detJ_raw = model.Space_modes[0]()[2]
+    J_x = torch.abs(detJ_raw)
+    
+    # Jm is the geometry mapping Jacobian [Nx, Nh]
+    Jm = torch.abs(torch.tensor(list_J, dtype=dtype, device=device))
+
+    # Perform integration (W_e * dV)
+    # [Nx, Nh, Ne] * [Nx, 1, 1] * [Nx, Nh, 1]
+    integrand = W_e * J_x.view(-1, 1, 1) * Jm.unsqueeze(-1)
+
+    # Sum over spatial points (integral), then average over Nh and Ne
+    E_p = integrand.sum(dim=0)  # Shape: [Nh, Ne]
+
+
+    # ============================================================
+    # 8. Optional energy normalization (per parameter sample)
+    # ============================================================
+    if config["training"].get("normalize_energy", False):
+        # energy of the affine field alone (U_hat = 0): W(F_macro) x solid area of the actual microstructure
+        C_mac  = torch.matmul(F_macro_base.transpose(-1, -2), F_macro_base)     # [Ne, 2, 2]
+        J_mac  = torch.linalg.det(F_macro_base)                                  # [Ne]
+        trC_mac = C_mac[..., 0, 0] + C_mac[..., 1, 1]
+        logJ_mac = torch.log(J_mac)
+        W_aff = 0.5 * mu * (trC_mac - 2 - 2 * logJ_mac) + 0.25 * lmbda * (J_mac**2 - 1 - 2 * logJ_mac)  # [Ne]
+
+        A_solid = (J_x.view(-1, 1) * Jm).sum(dim=0)                              # [Nh] solid area for each h
+        E_ref = (A_solid[:, None] * W_aff[None, :]).detach()                     # [Nh, Ne]
+
+        floor = config["training"].get("energy_norm_floor", 1e-2) * E_ref.mean()
+        E_p = E_p / (E_ref + floor)
+    
+    return E_p.mean()
+
+def InternalEnergy_2D_einsum_hexa_NeoHookean_Stable_sampled(
+    model, lmbda, mu, parameters, config, list_F, list_J):
+
+    """
+    Internal energy for Neo-Hookean material averaged over parametric space.
+    Corrected for Nx, Nh, Ne, 2, 2 broadcasting.
+    """
+    # ============================================================
+    # 0. Parameters & Setup
+    # ============================================================
+    h_vals  = parameters[0][:, 0]      # [Nh]
+    eps_vals = parameters[1]           # [Ne, 3] -> [eps_xx, eps_xy, eps_yy]
+
+    Nh, Ne = h_vals.shape[0], eps_vals.shape[0]
+    Nm = model.n_modes_truncated
+    dtype, device = h_vals.dtype, h_vals.device
+
+    # ============================================================
+    # 1. Spatial modes & Gradients
+    # ============================================================
+    Space_modes, xg_modes = [], []
+    for m in range(Nm):
+        u_m, xg_m, _ = model.Space_modes[m]()
+        Space_modes.append(u_m)
+        xg_modes.append(xg_m)
+
+    # eps_full: [Nx, 4, Nm] (components: du/dx, du/dy, dv/dx, dv/dy)
+    eps_full_list = [Strain_full(Space_modes[m], xg_modes[m]) for m in range(Nm)]
+    eps_full = torch.stack(eps_full_list, dim=2) 
+
+    # grad_u_spatial: [Nx, Nm, 2, 2]
+    grad_u_spatial = torch.stack([
+        torch.stack([eps_full[:,0,:], eps_full[:,1,:]], dim=1),
+        torch.stack([eps_full[:,2,:], eps_full[:,3,:]], dim=1)
+    ], dim=1).permute(0, 3, 1, 2)
+
+    # ============================================================
+    # 2. Parametric coefficients [Nm, Nh] or [Nm, Ne]
+    # ============================================================
+    lambda_h = torch.stack([model.Para_modes[m][0](h_vals[:, None]).squeeze(-1) for m in range(Nm)])
+    lambda_xx = torch.stack([model.Para_modes[m][1](eps_vals[:, 0:1]).squeeze(-1) for m in range(Nm)])
+    lambda_xy = torch.stack([model.Para_modes[m][2](eps_vals[:, 1:2]).squeeze(-1) for m in range(Nm)])
+    lambda_yy = torch.stack([model.Para_modes[m][3](eps_vals[:, 2:3]).squeeze(-1) for m in range(Nm)])
+
+    # ============================================================
+    # 3. Modal superposition 
+    # ============================================================
+    # grad_u_star: [Nx, Nh, Ne, 2, 2]
+    grad_u_star = torch.einsum(
+        "xmij, mh, me, me, me -> xheij",
+        grad_u_spatial, lambda_h, lambda_xx, lambda_xy, lambda_yy
+    )
+
+    # ============================================================
+    # 4. Mapping & Total Deformation Gradient
+    # ============================================================
+    # list_F is list of lists, F_map: [Nx, Nh, 2, 2]
+    F_map = torch.stack([torch.stack(Fx) for Fx in list_F])
+    # F_map_inv: [Nx, Nh, 1, 2, 2] (unsqueeze to broadcast over Ne)
+    F_map_inv = torch.linalg.inv(F_map).unsqueeze(2)
+    
+    # Push-forward: grad_u_phys = grad_u_star @ F_map_inv
+    # grad_u_star is [Nx, Nh, Ne, 2, 2], F_map_inv is [Nx, Nh, 1, 2, 2]
+    grad_u_phys = torch.matmul(grad_u_star, F_map_inv)
+
+    # Construct F_macro: [Ne, 2, 2]
+    e_xx, e_xy, e_yy = eps_vals[:, 0], eps_vals[:, 1], eps_vals[:, 2]
+    row1 = torch.stack([1.0 + e_xx, e_xy], dim=1)
+    row2 = torch.stack([e_xy, 1.0 + e_yy], dim=1)
+    F_macro_base = torch.stack([row1, row2], dim=1) 
+
+    # F_macro_reshaped: [1, 1, Ne, 2, 2]
+    F_macro_reshaped = F_macro_base.view(1, 1, Ne, 2, 2)
+
+    # Total Deformation Gradient F: [Nx, Nh, Ne, 2, 2]
+    F = grad_u_phys + F_macro_reshaped
+
+    # ============================================================
+    # 5. Neo-Hookean Kinematics
+    # ============================================================
+    # Right Cauchy-Green C = F^T * F -> [Nx, Nh, Ne, 2, 2]
+    C = torch.matmul(F.transpose(-1, -2), F)
+    
+    # Determinant J and Trace of C -> [Nx, Nh, Ne]
+    J = torch.linalg.det(F)
+    trC = C[..., 0, 0] + C[..., 1, 1]
+
+    # ============================================================
+    # 6. Strain Energy Density
+    # ============================================================
+    logJ = torch.log(torch.abs(J))
+    
+    # W_e: [Nx, Nh, Ne]
+    W_e = 0.5*mu*(trC-2) -mu*(J-1) + ((mu+lmbda)/2)*(J-1)**2
+
+    # ============================================================
+    # 7. Integration & Averaging
+    # ============================================================
     detJ_raw = model.Space_modes[0]()[2]
     J_x = torch.abs(detJ_raw)
     
@@ -1611,10 +1948,7 @@ def InternalEnergy_2D_einsum_hexa_NeoHookean_sampled(
 
 
 
-
-
-
-def InternalEnergy_2D_einsum_hexa_para_fix(
+def InternalEnergy_2D_einsum_hexa_para(
     model, lmbda, mu, h, config, list_F, list_J, list_h
 ):
     """
@@ -2840,15 +3174,6 @@ def Hexa_mapping(mesh, xg, current_h, new_h):
         dx_dX = torch.autograd.grad(new_coord_x, coord, grad_outputs=torch.ones_like(new_coord_x), create_graph=True)[0]
         dy_dX = torch.autograd.grad(new_coord_y, coord, grad_outputs=torch.ones_like(new_coord_y), create_graph=True)[0]
 
-        # print("new h = ", new_h)
-        # print("coord = ", coord)
-
-        # print("new_coord_x = ", new_coord_x)
-        # print("dx_dX = ", dx_dX)
-        # print("J = ", dx_dX[0]*dy_dX[1] - dx_dX[1]*dy_dX[0])
-        # print()
-
-
         u.append(new_coord - torch.unsqueeze(coord,dim=1))
         F.append(torch.tensor([[dx_dX[0],dx_dX[1]],[dy_dX[0],dy_dX[1]]]))
         J.append(dx_dX[0]*dy_dX[1] - dx_dX[1]*dy_dX[0])
@@ -2932,3 +3257,85 @@ def Hexa_mapping_non_vect(model, current_h, new_h):
         #[[x0, all h],[x1 all h], .., [xn all h]]
 
     return F, J, h
+
+
+# # # #
+
+def safe_log(J, j_eps=1e-2):
+    d = J - j_eps
+    ext = math.log(j_eps) + d / j_eps - d**2 / (2 * j_eps**2)
+    return torch.where(J > j_eps, torch.log(torch.clamp(J, min=j_eps)), ext)
+
+def W_linear(F, lmbda, mu):
+    I = torch.eye(2, dtype=F.dtype, device=F.device)
+    eps = 0.5 * ((F - I) + (F - I).transpose(-1, -2))
+    tr = eps[..., 0, 0] + eps[..., 1, 1]
+    return 0.5 * lmbda * tr**2 + mu * (eps * eps).sum((-1, -2))
+
+def W_NH(F, lmbda, mu):
+    J = torch.linalg.det(F); trC = (F * F).sum((-1, -2))
+    return 0.5 * mu * (trC - 2 - 2 * safe_log(J)) + 0.5 * lmbda * (J - 1)**2
+
+def W_OCG(F, lmbda, mu):
+    J = torch.linalg.det(F); trC = (F * F).sum((-1, -2)); lJ = safe_log(J)
+    return 0.5 * mu * (trC - 2 - 2 * lJ) + 0.25 * lmbda * (J**2 - 1 - 2 * lJ)
+
+# ---------- homogenized response for one h and a batch of macro strains ----------
+def homogenized_response(model, Mesh_object, h0, h_val, eps_vals, W_fn, lmbda, mu):
+    """
+    eps_vals : [Ne, 3] tensor (eps_xx, eps_xy, eps_yy), F_tilde = I + eps_tilde
+    h0       : wall thickness of the reference mesh
+    Returns P_avg [Ne,2,2] (1st Piola, per unit RVE area), sigma_avg [Ne,2,2] (Cauchy),
+            W_avg [Ne] (energy per unit RVE area), J_min (min micro Jacobian)
+    """
+    dtype = torch.float64
+    Nm = model.n_modes_truncated
+    Ne = eps_vals.shape[0]
+
+    # spatial mode gradients on the reference mesh
+    grads = []
+    for m in range(Nm):
+        u_m, xg_m, detJ_m = model.Space_modes[m]()
+        grads.append(Strain_full(u_m, xg_m))                    # [Nx, 4]
+    Nx = grads[0].shape[0]
+    g = torch.stack(grads, dim=1).reshape(Nx, Nm, 2, 2)         # [[dux/dx, dux/dy],[duy/dx, duy/dy]]
+    J_x = torch.abs(detJ_m).reshape(Nx)
+
+    # parametric modes
+    h_in = torch.tensor([[h_val]], dtype=dtype)
+    lam = torch.stack([
+        model.Para_modes[m][0](h_in).reshape(1)
+        * model.Para_modes[m][1](eps_vals[:, 0:1]).reshape(Ne)
+        * model.Para_modes[m][2](eps_vals[:, 1:2]).reshape(Ne)
+        * model.Para_modes[m][3](eps_vals[:, 2:3]).reshape(Ne)
+        for m in range(Nm)])                                    # [Nm, Ne]
+    grad_U = torch.einsum("xmij,me->xeij", g, lam)              # [Nx, Ne, 2, 2]
+
+    # geometric mapping h0 -> h (same call as in training)
+    _, F_list, _, J_list = Hexa_mapping(Mesh_object, xg_m.detach(), h0, h_val)
+    F_map = torch.stack(F_list).to(dtype)                       # [Nx, 2, 2]
+    J_map = torch.abs(torch.stack(J_list).to(dtype)).reshape(Nx)
+    grad_U = grad_U @ torch.linalg.inv(F_map)[:, None]          # pull back to actual geometry
+
+    # total deformation gradient
+    I = torch.eye(2, dtype=dtype)
+    E_mac = torch.stack([torch.stack([eps_vals[:, 0], eps_vals[:, 1]], -1),
+                         torch.stack([eps_vals[:, 1], eps_vals[:, 2]], -1)], -2)   # [Ne, 2, 2]
+    F_mac = I + E_mac
+    F = (grad_U + F_mac[None]).detach().requires_grad_(True)
+
+    # stress by autograd of the same energy density
+    W = W_fn(F, lmbda, mu)                                      # [Nx, Ne]
+    P = torch.autograd.grad(W.sum(), F)[0]                      # [Nx, Ne, 2, 2]
+
+    # average over solid, normalized by RVE box area (solid + pores)
+    xy = torch.tensor(Mesh_object.Nodes, dtype=dtype)[:, 1:3]
+    area_RVE = (xy[:, 0].max() - xy[:, 0].min()) * (xy[:, 1].max() - xy[:, 1].min())
+    w = (J_x * J_map)[:, None]                                  # [Nx, 1]
+    P_avg = (P * w[..., None, None]).sum(0) / area_RVE
+    W_avg = (W * w).sum(0) / area_RVE
+
+    J_mac = torch.linalg.det(F_mac)
+    sigma_avg = P_avg @ F_mac.transpose(-1, -2) / J_mac[:, None, None]
+
+    return P_avg.detach(), sigma_avg.detach(), W_avg.detach(), torch.linalg.det(F).min().item()

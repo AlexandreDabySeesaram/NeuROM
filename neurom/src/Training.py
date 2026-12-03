@@ -465,15 +465,15 @@ def Training_NeuROM(model, config, optimizer, Mat = 'NaN', refinement_level = 0)
             case 4:
                 match config["solver"]["Problem"]:
                     case "Hexa-Linear":
-                        loss = InternalEnergy_2D_einsum_hexa_strain_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J) 
+                        loss = InternalEnergy_2D_einsum_hexa_strain_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J, Training_para_weights_1) 
                     case "Hexa-NeoHook":
                         loss = InternalEnergy_2D_einsum_hexa_NeoHookean_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J, Training_para_weights_1) 
                     case "Hexa-NeoHook-OCG":
-                        loss = InternalEnergy_2D_einsum_hexa_NeoHookean_OCG_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J) 
+                        loss = InternalEnergy_2D_einsum_hexa_NeoHookean_OCG_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J, Training_para_weights_1) 
                     case "Hexa-NeoHook-Stable":
-                        loss = InternalEnergy_2D_einsum_hexa_NeoHookean_Stable_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J) 
+                        loss = InternalEnergy_2D_einsum_hexa_NeoHookean_Stable_sampled(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J, Training_para_weights_1) 
                     case "Hexa-Linear-full": 
-                        loss = InternalEnergy_2D_einsum_hexa_4param(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J)
+                        loss = InternalEnergy_2D_einsum_hexa_4param(model, Mat.lmbda, Mat.mu, Training_para_coordinates_list, config, list_F, list_J, Training_para_weights_1)
 
         eval_time                   += time.time() - loss_time_start
         loss_current                = loss.item()

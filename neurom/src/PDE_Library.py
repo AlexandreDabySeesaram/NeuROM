@@ -1247,7 +1247,7 @@ def InternalEnergy_2D_einsum_hexa_2param(
 
 
 def InternalEnergy_2D_einsum_hexa_4param(
-    model, lmbda, mu, parameters, config, list_F, list_J
+    model, lmbda, mu, parameters, config, list_F, list_J, h_weights=None
 ):
     """
     Brute-force 4D parametric internal energy
@@ -1407,16 +1407,20 @@ def InternalEnergy_2D_einsum_hexa_4param(
     E_p = 0.5 * prod.sum(dim=0)   # [Nh, Ne, Ne, Ne]
 
     # ============================================================
-    # 12. Average over parametric space
+    # 12. Average over parametric space (weighted in h if weights are given)
     # ============================================================
-    return E_p.mean()
+    if h_weights is None:
+        return E_p.mean()
+    w = h_weights.to(dtype=E_p.dtype, device=E_p.device).reshape(-1)  # [Nh]
+    E_h = E_p.reshape(Nh, -1).mean(dim=1)                             # [Nh]: mean over the full strain grid
+    return (w * E_h).sum() / w.sum()
 
 
 
 
 
 def InternalEnergy_2D_einsum_hexa_strain_sampled(
-    model, lmbda, mu, parameters, config, list_F, list_J
+    model, lmbda, mu, parameters, config, list_F, list_J, h_weights=None
 ):
     """
     Internal energy averaged over parametric space B = H × E_sampled
@@ -1567,10 +1571,13 @@ def InternalEnergy_2D_einsum_hexa_strain_sampled(
 
     E_p = 0.5 * prod.sum(dim=0)  # [Nh, Ne]
 
+# ============================================================
+    # 11. Average over parametric space (weighted in h if weights are given)
     # ============================================================
-    # 11. Average over parametric space
-    # ============================================================
-    return E_p.mean()
+    if h_weights is None:
+        return E_p.mean()
+    w = h_weights.to(dtype=E_p.dtype, device=E_p.device).reshape(-1)  # [Nh]
+    return (w * E_p.mean(dim=1)).sum() / w.sum()
 
 
 
@@ -1701,11 +1708,13 @@ def InternalEnergy_2D_einsum_hexa_NeoHookean_sampled(
 
 
 def InternalEnergy_2D_einsum_hexa_NeoHookean_OCG_sampled(
-    model, lmbda, mu, parameters, config, list_F, list_J):
+    model, lmbda, mu, parameters, config, list_F, list_J, h_weights=None):
 
     """
-    Internal energy for Neo-Hookean material averaged over parametric space.
-    Corrected for Nx, Nh, Ne, 2, 2 broadcasting.
+    Internal energy for Neo-Hookean (OCG) material averaged over parametric space.
+    parameters : [h [Nh, 1], eps [Ne, 3]]
+    h_weights  : [Nh] quadrature weights in h (e.g. Gauss weights with h_specific_sampling), or None
+                 for equispaced samples (plain mean).
     """
     # ============================================================
     # 0. Parameters & Setup
@@ -1728,7 +1737,7 @@ def InternalEnergy_2D_einsum_hexa_NeoHookean_OCG_sampled(
 
     # eps_full: [Nx, 4, Nm] (components: du/dx, du/dy, dv/dx, dv/dy)
     eps_full_list = [Strain_full(Space_modes[m], xg_modes[m]) for m in range(Nm)]
-    eps_full = torch.stack(eps_full_list, dim=2) 
+    eps_full = torch.stack(eps_full_list, dim=2)
 
     # grad_u_spatial: [Nx, Nm, 2, 2]
     grad_u_spatial = torch.stack([
@@ -1739,13 +1748,13 @@ def InternalEnergy_2D_einsum_hexa_NeoHookean_OCG_sampled(
     # ============================================================
     # 2. Parametric coefficients [Nm, Nh] or [Nm, Ne]
     # ============================================================
-    lambda_h = torch.stack([model.Para_modes[m][0](h_vals[:, None]).squeeze(-1) for m in range(Nm)])
+    lambda_h  = torch.stack([model.Para_modes[m][0](h_vals[:, None]).squeeze(-1) for m in range(Nm)])
     lambda_xx = torch.stack([model.Para_modes[m][1](eps_vals[:, 0:1]).squeeze(-1) for m in range(Nm)])
     lambda_xy = torch.stack([model.Para_modes[m][2](eps_vals[:, 1:2]).squeeze(-1) for m in range(Nm)])
     lambda_yy = torch.stack([model.Para_modes[m][3](eps_vals[:, 2:3]).squeeze(-1) for m in range(Nm)])
 
     # ============================================================
-    # 3. Modal superposition 
+    # 3. Modal superposition
     # ============================================================
     # grad_u_star: [Nx, Nh, Ne, 2, 2]
     grad_u_star = torch.einsum(
@@ -1756,34 +1765,20 @@ def InternalEnergy_2D_einsum_hexa_NeoHookean_OCG_sampled(
     # ============================================================
     # 4. Mapping & Total Deformation Gradient
     # ============================================================
-    # list_F is list of lists, F_map: [Nx, Nh, 2, 2]
-    F_map = torch.stack([torch.stack(Fx) for Fx in list_F])
-    # F_map_inv: [Nx, Nh, 1, 2, 2] (unsqueeze to broadcast over Ne)
-    F_map_inv = torch.linalg.inv(F_map).unsqueeze(2)
-    
-    # Push-forward: grad_u_phys = grad_u_star @ F_map_inv
-    # grad_u_star is [Nx, Nh, Ne, 2, 2], F_map_inv is [Nx, Nh, 1, 2, 2]
-    grad_u_phys = torch.matmul(grad_u_star, F_map_inv)
+    F_map = torch.stack([torch.stack(Fx) for Fx in list_F])          # [Nx, Nh, 2, 2]
+    F_map_inv = torch.linalg.inv(F_map).unsqueeze(2)                  # [Nx, Nh, 1, 2, 2]
+    grad_u_phys = torch.matmul(grad_u_star, F_map_inv)                # [Nx, Nh, Ne, 2, 2]
 
-    # Construct F_macro: [Ne, 2, 2]
     e_xx, e_xy, e_yy = eps_vals[:, 0], eps_vals[:, 1], eps_vals[:, 2]
     row1 = torch.stack([1.0 + e_xx, e_xy], dim=1)
     row2 = torch.stack([e_xy, 1.0 + e_yy], dim=1)
-    F_macro_base = torch.stack([row1, row2], dim=1) 
-
-    # F_macro_reshaped: [1, 1, Ne, 2, 2]
-    F_macro_reshaped = F_macro_base.view(1, 1, Ne, 2, 2)
-
-    # Total Deformation Gradient F: [Nx, Nh, Ne, 2, 2]
-    F = grad_u_phys + F_macro_reshaped
+    F_macro_base = torch.stack([row1, row2], dim=1)                   # [Ne, 2, 2]
+    F = grad_u_phys + F_macro_base.view(1, 1, Ne, 2, 2)               # [Nx, Nh, Ne, 2, 2]
 
     # ============================================================
     # 5. Neo-Hookean Kinematics
     # ============================================================
-    # Right Cauchy-Green C = F^T * F -> [Nx, Nh, Ne, 2, 2]
     C = torch.matmul(F.transpose(-1, -2), F)
-    
-    # Determinant J and Trace of C -> [Nx, Nh, Ne]
     J = torch.linalg.det(F)
     trC = C[..., 0, 0] + C[..., 1, 1]
 
@@ -1791,33 +1786,22 @@ def InternalEnergy_2D_einsum_hexa_NeoHookean_OCG_sampled(
     # 6. Strain Energy Density
     # ============================================================
     logJ = torch.log(torch.abs(J))
-    
-    # W_e: [Nx, Nh, Ne]
-    W_e = 0.5 * mu * (trC - 2 - 2 * logJ) + 0.25 * lmbda * (J**2 - 1 - 2*logJ)
-
+    W_e = 0.5 * mu * (trC - 2 - 2 * logJ) + 0.25 * lmbda * (J**2 - 1 - 2*logJ)   # [Nx, Nh, Ne]
 
     # ============================================================
-    # 7. Integration & Averaging
+    # 7. Spatial integration
     # ============================================================
     detJ_raw = model.Space_modes[0]()[2]
     J_x = torch.abs(detJ_raw)
-    
-    # Jm is the geometry mapping Jacobian [Nx, Nh]
-    Jm = torch.abs(torch.tensor(list_J, dtype=dtype, device=device))
+    Jm = torch.abs(torch.tensor(list_J, dtype=dtype, device=device))  # [Nx, Nh] mapping Jacobian
 
-    # Perform integration (W_e * dV)
-    # [Nx, Nh, Ne] * [Nx, 1, 1] * [Nx, Nh, 1]
     integrand = W_e * J_x.view(-1, 1, 1) * Jm.unsqueeze(-1)
-
-    # Sum over spatial points (integral), then average over Nh and Ne
-    E_p = integrand.sum(dim=0)  # Shape: [Nh, Ne]
-
+    E_p = integrand.sum(dim=0)                                        # [Nh, Ne]
 
     # ============================================================
     # 8. Optional energy normalization (per parameter sample)
     # ============================================================
     if config["training"].get("normalize_energy", False):
-        # energy of the affine field alone (U_hat = 0): W(F_macro) x solid area of the actual microstructure
         C_mac  = torch.matmul(F_macro_base.transpose(-1, -2), F_macro_base)     # [Ne, 2, 2]
         J_mac  = torch.linalg.det(F_macro_base)                                  # [Ne]
         trC_mac = C_mac[..., 0, 0] + C_mac[..., 1, 1]
@@ -1829,11 +1813,18 @@ def InternalEnergy_2D_einsum_hexa_NeoHookean_OCG_sampled(
 
         floor = config["training"].get("energy_norm_floor", 1e-2) * E_ref.mean()
         E_p = E_p / (E_ref + floor)
-    
-    return E_p.mean()
+
+    # ============================================================
+    # 9. Average over the parametric samples
+    # ============================================================
+    if h_weights is None:
+        return E_p.mean()                                             # equispaced samples: plain mean
+    w = h_weights.to(dtype=E_p.dtype, device=E_p.device).reshape(-1)  # [Nh]
+    E_h = E_p.mean(dim=1)                                             # [Nh]: mean over the strain samples
+    return (w * E_h).sum() / w.sum()                                  # weighted mean over h
 
 def InternalEnergy_2D_einsum_hexa_NeoHookean_Stable_sampled(
-    model, lmbda, mu, parameters, config, list_F, list_J):
+    model, lmbda, mu, parameters, config, list_F, list_J, h_weights=None):
 
     """
     Internal energy for Neo-Hookean material averaged over parametric space.
@@ -1921,9 +1912,7 @@ def InternalEnergy_2D_einsum_hexa_NeoHookean_Stable_sampled(
 
     # ============================================================
     # 6. Strain Energy Density
-    # ============================================================
-    logJ = torch.log(torch.abs(J))
-    
+    # ============================================================    
     # W_e: [Nx, Nh, Ne]
     W_e = 0.5*mu*(trC-2) -mu*(J-1) + ((mu+lmbda)/2)*(J-1)**2
 
@@ -1940,10 +1929,13 @@ def InternalEnergy_2D_einsum_hexa_NeoHookean_Stable_sampled(
     # [Nx, Nh, Ne] * [Nx, 1, 1] * [Nx, Nh, 1]
     integrand = W_e * J_x.view(-1, 1, 1) * Jm.unsqueeze(-1)
 
-    # Sum over spatial points (integral), then average over Nh and Ne
-    E_p = integrand.sum(dim=0)  # Shape: [Nh, Ne]
-    
-    return E_p.mean()
+    E_p = integrand.sum(dim=0)                                        # [Nh, Ne]
+
+    # average over the parametric samples (weighted in h if weights are given)
+    if h_weights is None:
+        return E_p.mean()
+    w = h_weights.to(dtype=E_p.dtype, device=E_p.device).reshape(-1)  # [Nh]
+    return (w * E_p.mean(dim=1)).sum() / w.sum()
 
 
 

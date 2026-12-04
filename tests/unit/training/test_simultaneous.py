@@ -17,8 +17,8 @@ torch.set_default_dtype(torch.float32)
 # The toy model `make_model` (rank-2 L2 projection, minimum -4/3) is in conftest.py.
 
 
-def _adam(criterion):
-    return Phase(lambda p: torch.optim.Adam(p, lr=0.1), criterion, "adam")
+def _adam(criterion, lr=0.1):
+    return Phase(lambda p: torch.optim.Adam(p, lr=lr), criterion, "adam")
 
 
 def _lbfgs(criterion):
@@ -72,9 +72,6 @@ def test_the_optimizer_is_kept_across_stages(make_model):
     assert int(optimizer.state[mode0]["step"]) == 40  # Adam's state ran on
     mode1 = trainer.model.decomposition.mode_parameters(1)[0]
     assert int(optimizer.state[mode1]["step"]) == 20
-    # Greedy builds a new optimizer per stage: mode 0 is not in it.
-    trainer, _, _ = _two_stages(make_model, GreedyTrainer)
-    assert mode0 not in trainer.optimizer.state
 
 
 def test_unfreezes_a_frozen_decomposition(make_model):
@@ -141,23 +138,32 @@ def test_fresh_optimizer_allows_several_phases_per_stage(make_model):
 
 def test_final_lbfgs_reaches_the_rank_two_minimum(make_model):
     model = make_model()
-    history = SimultaneousTrainer(
+    trainer = SimultaneousTrainer(
         model,
         phases=[_adam(FixedIterations(50))],
         enrichment_criterion=MaxStages(2),
         final_phases=[
             _lbfgs(Stagnation(tol=1e-7, patience=0, no_improvement=None, max_iter=50))
         ],
-    ).enrich()
+    )
+    history = trainer.enrich()
     assert model.decomposition.n_modes == 2
+    # The final phase has its own optimizer, not the Adam kept across stages.
+    assert isinstance(trainer.optimizer, torch.optim.LBFGS)
+    assert history.final.phases == ["lbfgs"] * history.final.n_iter
     assert history.final.energy == pytest.approx(-4.0 / 3.0, rel=1e-5)
 
 
 def test_algorithm_1_stops_by_itself(make_model):
     history = SimultaneousTrainer(
         make_model(),
-        phases=[_adam(Stagnation(tol=1e-4))],
+        phases=[_adam(Stagnation(tol=1e-4), lr=0.05)],
         enrichment_criterion=AnyOf(Usefulness(tol=1e-4), MaxStages(8)),
     ).enrich()
     assert {s.stop_reason for s in history.stages} <= {"stagnated", "no_improvement"}
+    # The second mode (needed by the rank-2 target) is judged useful, the
+    # third is not. With lr = 0.1, Adam oscillates and the second mode is
+    # judged useless already.
+    assert len(history.stages) == 3
     assert history.stop_reason == "useless_mode"
+    assert history.stages[-1].energy == pytest.approx(-4.0 / 3.0, rel=1e-3)

@@ -217,6 +217,11 @@ def test_watch_restarts_at_every_phase_and_caps():
     assert criterion.stop_reason(_watched(criterion, [1.0, 1.0, 1.0])) == "max_iter"
 
 
+def test_watch_rejects_an_empty_reason():
+    with pytest.raises(ValueError, match="non-empty"):
+        _watch(reason="")
+
+
 def test_watch_through_min_iterations():
     criterion = MinIterations(_watch(reason="gauge"), n_min=3)
     assert criterion.stop_reason(_watched(criterion, [20.0, 20.0])) is None

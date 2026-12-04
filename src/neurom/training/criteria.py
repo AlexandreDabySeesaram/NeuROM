@@ -232,9 +232,15 @@ class Watch(PhaseCriterion):
     Attributes:
         values (list[float]): The quantities of the current phase, reset by
             ``start``.
+
+    Raises:
+        ValueError: If ``reason`` is empty: the trainer reads an empty reason
+            as "continue".
     """
 
     def __init__(self, quantity, stop_if, patience=0, max_iter=1000, reason="watch"):
+        if not reason:
+            raise ValueError("reason must be a non-empty string")
         self.quantity = quantity
         self.stop_if = stop_if
         self.patience = patience

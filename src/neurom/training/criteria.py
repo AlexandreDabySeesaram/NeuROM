@@ -203,6 +203,70 @@ class GradientNorm(PhaseCriterion):
         return None
 
 
+class Watch(PhaseCriterion):
+    """Stop a phase on a quantity computed from the model, not from the loss.
+
+    Use it when the stopping rule depends on the state of the decomposition,
+    e.g. a monom norm or the gauge ratio ||Lambda_i|| / ||lambda_i||, which
+    the loss does not show. After every step, ``quantity(model)`` is recorded;
+    the phase stops with ``reason`` once ``stop_if(value)`` has held for more
+    than ``patience`` steps in a row, or with ``"max_iter"`` after
+    ``max_iter`` steps.
+
+    Example, stop when the x monom of the last mode outgrows its mu monom::
+
+        def ratio(model):
+            x, mu = model.decomposition.monoms[-1][:2]
+            return float(x.values_reduced.norm() / mu.values_reduced.norm())
+
+        Watch(ratio, stop_if=lambda r: r > 1e3, reason="gauge")
+
+    Args:
+        quantity (Callable): ``model -> float``, evaluated after every step,
+            without gradient tracking.
+        stop_if (Callable): ``float -> bool``, True when the phase should stop.
+        patience (int): Steps in a row ``stop_if`` must hold, minus one.
+        max_iter (int): Hard cap, so a phase always terminates.
+        reason (str): Stop reason recorded in the history.
+
+    Attributes:
+        values (list[float]): The quantities of the current phase, reset by
+            ``start``.
+    """
+
+    def __init__(self, quantity, stop_if, patience=0, max_iter=1000, reason="watch"):
+        self.quantity = quantity
+        self.stop_if = stop_if
+        self.patience = patience
+        self.max_iter = max_iter
+        self.reason = reason
+        self.values = []
+
+    def start(self, stage_index):
+        """Forget the values of the previous phase.
+
+        Args:
+            stage_index (int): Index of the stage about to run.
+        """
+        self.values = []
+
+    def observe(self, model):
+        with torch.no_grad():
+            self.values.append(float(self.quantity(model)))
+
+    def stop_reason(self, losses):
+        if len(losses) >= self.max_iter:
+            return "max_iter"
+        count = 0
+        for value in reversed(self.values):
+            if not self.stop_if(value):
+                break
+            count += 1
+            if count > self.patience:
+                return self.reason
+        return None
+
+
 class FixedIterations(PhaseCriterion):
     """Run exactly ``n_iter`` iterations per stage.
 

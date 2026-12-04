@@ -12,6 +12,7 @@ from neurom.training import (
     Stagnation,
     TrainingHistory,
     Usefulness,
+    Watch,
 )
 
 
@@ -175,6 +176,51 @@ def test_gradient_norm_through_min_iterations():
     losses = _observed(criterion, [100.0, 0.5])
     assert inner.norms == [100.0, 0.5]
     assert criterion.stop_reason(losses) is None
+
+
+class _Value:
+    """A stand-in model: Watch only passes it to `quantity`."""
+
+    def __init__(self, value):
+        self.value = value
+
+
+def _watched(criterion, values):
+    """Feed `values` to `criterion` as quantities of the model; return the losses."""
+    criterion.start(0)
+    for v in values:
+        criterion.observe(_Value(v))
+    return [0.0] * len(values)
+
+
+def _watch(**kwargs):
+    return Watch(lambda m: m.value, stop_if=lambda v: v > 10.0, **kwargs)
+
+
+def test_watch_stops_with_its_reason_after_patience():
+    criterion = _watch(patience=1, reason="gauge")
+    assert criterion.stop_reason(_watched(criterion, [1.0, 20.0])) is None
+    assert criterion.stop_reason(_watched(criterion, [1.0, 20.0, 30.0])) == "gauge"
+    assert criterion.values == [1.0, 20.0, 30.0]
+
+
+def test_watch_count_restarts_when_the_condition_fails():
+    criterion = _watch(patience=1)
+    assert criterion.stop_reason(_watched(criterion, [20.0, 1.0, 20.0])) is None
+
+
+def test_watch_restarts_at_every_phase_and_caps():
+    criterion = _watch(max_iter=3)
+    _watched(criterion, [20.0])
+    assert criterion.stop_reason(_watched(criterion, [1.0])) is None
+    assert criterion.values == [1.0]
+    assert criterion.stop_reason(_watched(criterion, [1.0, 1.0, 1.0])) == "max_iter"
+
+
+def test_watch_through_min_iterations():
+    criterion = MinIterations(_watch(reason="gauge"), n_min=3)
+    assert criterion.stop_reason(_watched(criterion, [20.0, 20.0])) is None
+    assert criterion.stop_reason(_watched(criterion, [20.0, 20.0, 20.0])) == "gauge"
 
 
 # --- Usefulness ---------------------------------------------------------

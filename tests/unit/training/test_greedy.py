@@ -14,6 +14,7 @@ from neurom.training import (
     PhaseCriterion,
     Stagnation,
     Usefulness,
+    Watch,
 )
 
 torch.set_default_dtype(torch.float32)
@@ -377,3 +378,18 @@ def test_usefulness_with_max_stages_in_a_greedy_run(make_model):
     # lr = 0.02: every mode is useful, MaxStages ends the run.
     capped = run(0.02)
     assert _stages_and_reason(capped) == (4, "n_stages")
+
+
+def test_watch_stops_a_run_on_a_quantity_of_the_model(make_model):
+    def energy(model):
+        return model.loss(model())
+
+    criterion = Watch(energy, stop_if=lambda e: e < -1.3, max_iter=500, reason="low")
+    history = GreedyTrainer(
+        make_model(), phases=[_adam(criterion)], stage_criterion=MaxStages(1)
+    ).run()
+    record = history.stages[0]
+    assert record.stop_reason == "low"
+    assert record.n_iter < 500
+    assert criterion.values[-1] < -1.3
+    assert all(v >= -1.3 for v in criterion.values[:-1])

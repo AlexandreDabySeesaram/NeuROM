@@ -66,35 +66,18 @@ def test_points_are_barycentric(quad):
     )
 
 
-@pytest.mark.parametrize("degree", range(6))
-def test_three_points_1d_integrates_polynomials_up_to_degree_5(degree):
+@pytest.mark.parametrize(
+    ("quad", "degree"),
+    [(ThreePoints1D(), d) for d in range(6)] + [(FourPoints1D(), d) for d in range(8)],
+)
+def test_gauss_1d_integrates_polynomials_up_to_its_degree(quad, degree):
     """
-    Test that ThreePoints1D integrates x**degree exactly over [-1, 1]
-    for degree <= 5.
+    Test that ThreePoints1D (FourPoints1D) integrates (1 + x)**degree exactly
+    over [-1, 1] for degree <= 5 (7). Not x**degree: its odd degrees vanish
+    by symmetry, whatever the positions of the points.
     """
-    quad = ThreePoints1D()
     x = 2.0 * quad.points()[:, 0] - 1.0
-    integral = (quad.weights() * x**degree).sum()
-    if degree % 2 == 0:
-        assert integral.item() == pytest.approx(
-            2.0 / (degree + 1), rel=relative_tolerance
-        )
-    else:
-        assert torch.allclose(integral, torch.tensor(0.0), atol=1e-6)
-
-
-@pytest.mark.parametrize("degree", range(8))
-def test_four_points_1d_integrates_polynomials_up_to_degree_7(degree):
-    """
-    Test that FourPoints1D integrates x**degree exactly over [-1, 1]
-    for degree <= 7.
-    """
-    quad = FourPoints1D()
-    x = 2.0 * quad.points()[:, 0] - 1.0
-    integral = (quad.weights() * x**degree).sum()
-    if degree % 2 == 0:
-        assert integral.item() == pytest.approx(
-            2.0 / (degree + 1), rel=relative_tolerance
-        )
-    else:
-        assert torch.allclose(integral, torch.tensor(0.0), atol=1e-6)
+    integral = (quad.weights() * (1.0 + x) ** degree).sum()
+    assert integral.item() == pytest.approx(
+        2.0 ** (degree + 1) / (degree + 1), rel=relative_tolerance
+    )

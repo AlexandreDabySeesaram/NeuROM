@@ -157,7 +157,9 @@ class GradientNorm(PhaseCriterion):
     the loss; ``g_0`` is the gradient where *this* phase starts, so for a final
     LBFGS after Adam, ``tol`` measures what the phase gained, not the distance
     to the initial guess of the run. With LBFGS, build the optimizer with
-    ``max_iter=1`` so that one step is one LBFGS iteration.
+    ``max_iter=1`` so that one step is one LBFGS iteration, and set
+    ``max_eval`` (e.g. 25): its default, ``max_iter * 5 // 4 = 1``, leaves a
+    single evaluation to the line search, which then stalls.
 
     Args:
         tol (float): Threshold on ``||g_k|| / ||g_0||``.

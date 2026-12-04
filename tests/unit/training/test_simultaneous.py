@@ -7,6 +7,7 @@ from neurom.training import (
     GreedyTrainer,
     MaxStages,
     Phase,
+    PhaseCriterion,
     SimultaneousTrainer,
     Stagnation,
     Usefulness,
@@ -167,3 +168,35 @@ def test_algorithm_1_stops_by_itself(make_model):
     assert len(history.stages) == 3
     assert history.stop_reason == "useless_mode"
     assert history.stages[-1].energy == pytest.approx(-4.0 / 3.0, rel=1e-3)
+
+
+class _SameParameters(PhaseCriterion):
+    """Checks at every step that the trainable parameters of the model are
+    those of the trainer's optimizer."""
+
+    def __init__(self, n_iter):
+        self.n_iter = n_iter
+        self.trainer = None
+        self.same = []
+
+    def observe(self, model):
+        trainable = {id(p) for p in model.parameters() if p.requires_grad}
+        optimized = {
+            id(p) for g in self.trainer.optimizer.param_groups for p in g["params"]
+        }
+        self.same.append(trainable == optimized)
+
+    def stop_reason(self, losses):
+        return "n_iter" if len(losses) >= self.n_iter else None
+
+
+@pytest.mark.parametrize("trainer_class", [GreedyTrainer, SimultaneousTrainer])
+def test_observe_sees_the_parameters_of_the_optimizer(make_model, trainer_class):
+    criterion = _SameParameters(3)
+    trainer = trainer_class(
+        make_model(), phases=[_adam(criterion)], stage_criterion=MaxStages(3)
+    )
+    criterion.trainer = trainer
+    trainer.run()
+    assert len(criterion.same) == 9
+    assert all(criterion.same)

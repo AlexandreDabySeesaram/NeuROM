@@ -135,12 +135,13 @@ def test_min_iterations_keeps_the_cap_and_the_stage_of_the_wrapped_criterion():
 
 
 def _observed(criterion, norms):
-    """Feed `norms` to `criterion` as gradients of one parameter; return the losses."""
+    """Feed `norms` to `criterion` as gradients of a one-parameter model; return
+    the losses."""
     criterion.start(0)
+    model = torch.nn.Linear(1, 1, bias=False)
     for n in norms:
-        p = torch.zeros(1)
-        p.grad = torch.tensor([float(n)])
-        criterion.observe([p])
+        model.weight.grad = torch.tensor([[float(n)]])
+        criterion.observe(model)
     return [0.0] * len(norms)
 
 

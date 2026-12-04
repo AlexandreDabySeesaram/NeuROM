@@ -28,17 +28,18 @@ class PhaseCriterion(ABC):
             stage_index (int): Index of the stage the phase belongs to.
         """
 
-    def observe(self, params):
+    def observe(self, model):
         """An optimizer step has just run; no-op by default.
 
         The trainer calls it after every step, before :meth:`stop_reason`, so
-        a criterion can watch more than the loss (e.g. the gradient). The
-        ``.grad`` of ``params`` are those of the last closure call of the step:
-        the gradient at the start of the step for Adam, at the last point of
-        the line search for LBFGS.
+        a criterion can watch more than the loss: the gradient, a monom, any
+        quantity of the model. The ``.grad`` of the trainable parameters are
+        those of the last closure call of the step: the gradient at the start
+        of the step for Adam, at the last point of the line search for LBFGS.
 
         Args:
-            params (list[torch.Tensor]): The parameters of the optimizer.
+            model (torch.nn.Module): The model being trained; its parameters
+                with ``requires_grad`` are those of the optimizer.
         """
 
     @abstractmethod
@@ -178,8 +179,12 @@ class GradientNorm(PhaseCriterion):
         """
         self.norms = []
 
-    def observe(self, params):
-        grads = [p.grad.reshape(-1) for p in params if p.grad is not None]
+    def observe(self, model):
+        grads = [
+            p.grad.reshape(-1)
+            for p in model.parameters()
+            if p.requires_grad and p.grad is not None
+        ]
         self.norms.append(float(torch.cat(grads).norm()) if grads else 0.0)
 
     def stop_reason(self, losses):
@@ -248,9 +253,9 @@ class MinIterations(PhaseCriterion):
         """
         self.criterion.start(stage_index)
 
-    def observe(self, params):
-        """Forward the parameters to the wrapped criterion."""
-        self.criterion.observe(params)
+    def observe(self, model):
+        """Forward the model to the wrapped criterion."""
+        self.criterion.observe(model)
 
     def stop_reason(self, losses):
         if len(losses) < self.n_min:

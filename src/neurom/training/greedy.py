@@ -13,7 +13,7 @@ class GreedyTrainer(PGDTrainer):
 
     Args:
         model (NeuROMModel): Model whose ``decomposition`` is a ``CPPGD``.
-        phases, stage_criterion, progress: See
+        phases, stage_criterion, progress, final_phases: See
             :class:`~neurom.training.base.PGDTrainer`.
     """
 

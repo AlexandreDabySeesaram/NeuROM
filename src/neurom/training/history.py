@@ -21,9 +21,10 @@ class StageRecord:
             ``optimizer.step(closure)``.
         phases (list[str]): Name of the phase that ran each iteration, aligned
             with ``losses``.
-        stop_reason (str): Why the last phase of the stage ended
-            (``"converged"``, ``"max_iter"``, ``"n_iter"``, ``"stagnated"``,
-            ``"no_improvement"``, ``"diverged"``).
+        stop_reason (str): Why the last phase of the stage ended: the reason
+            of its phase criterion (e.g. ``"max_iter"``, ``"n_iter"``,
+            ``"stagnated"``, ``"no_improvement"``, ``"grad_norm"``, the
+            ``reason`` of a ``Watch``), or ``"diverged"``.
         final_energy (float): Loss of the state the stage ended in, evaluated
             once after the last update. None until the stage has run.
     """

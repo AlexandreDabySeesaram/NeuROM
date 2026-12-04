@@ -52,8 +52,8 @@ class ProgressReporter:
         Args:
             name (str): The phase's name.
             n_iter (int): Iterations it ran.
-            reason (str): Why it stopped (``"converged"``, ``"max_iter"``,
-                ``"diverged"``, ...).
+            reason (str): Why it stopped: the reason of its phase criterion
+                (e.g. ``"stagnated"``, ``"max_iter"``) or ``"diverged"``.
             loss (float or None): Its last loss, None if it ran no iteration.
         """
 

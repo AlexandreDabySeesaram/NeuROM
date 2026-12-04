@@ -85,7 +85,7 @@ class Stagnation(PhaseCriterion):
       paper);
     * ``"max_iter"`` after ``max_iter`` iterations.
 
-    With ``patience=0`` and ``no_improvement=None``, a stage stops at the first
+    With ``patience=0`` and ``no_improvement=None``, a phase stops at the first
     stagnating iteration: a plain relative-change test.
 
     The paper leaves ``tol`` and ``patience`` free, and reports the result
@@ -105,7 +105,7 @@ class Stagnation(PhaseCriterion):
         patience (int): Stagnating iterations tolerated in a row.
         no_improvement (int or None): Iterations without a new minimum
             tolerated in a row; None disables this trigger.
-        max_iter (int): Hard cap, so a stage always terminates.
+        max_iter (int): Hard cap, so a phase always terminates.
     """
 
     def __init__(self, tol=1e-4, patience=5, no_improvement=90, max_iter=1000):
@@ -166,7 +166,7 @@ class GradientNorm(PhaseCriterion):
     Args:
         tol (float): Threshold on ``||g_k|| / ||g_0||``.
         patience (int): Converged iterations tolerated in a row.
-        max_iter (int): Hard cap, so a stage always terminates.
+        max_iter (int): Hard cap, so a phase always terminates.
     """
 
     def __init__(self, tol=1e-4, patience=5, max_iter=1000):
@@ -217,15 +217,15 @@ class Watch(PhaseCriterion):
 
         def ratio(model):
             x, mu = model.decomposition.monoms[-1][:2]
-            return float(x.values_reduced.norm() / mu.values_reduced.norm())
+            return float(x.full_values().norm() / mu.full_values().norm())
 
         Watch(ratio, stop_if=lambda r: r > 1e3, reason="gauge")
 
     Args:
-        quantity (Callable): ``model -> float``, evaluated after every step,
-            without gradient tracking.
+        quantity (Callable): ``model -> float``, evaluated after every step
+            under ``torch.no_grad()``, so it cannot backpropagate.
         stop_if (Callable): ``float -> bool``, True when the phase should stop.
-        patience (int): Steps in a row ``stop_if`` must hold, minus one.
+        patience (int): Steps where ``stop_if`` holds tolerated in a row.
         max_iter (int): Hard cap, so a phase always terminates.
         reason (str): Stop reason recorded in the history.
 
@@ -274,7 +274,7 @@ class Watch(PhaseCriterion):
 
 
 class FixedIterations(PhaseCriterion):
-    """Run exactly ``n_iter`` iterations per stage.
+    """Run exactly ``n_iter`` iterations per phase.
 
     Reproducible, blind to convergence: reproduces a hand-written loop of
     ``n_iter`` optimizer steps.
@@ -291,10 +291,10 @@ class FixedIterations(PhaseCriterion):
 
 
 class MinIterations(PhaseCriterion):
-    """Never stop a stage before ``n_min`` iterations, then defer to ``criterion``.
+    """Never stop a phase before ``n_min`` iterations, then defer to ``criterion``.
 
     Guards a convergence test such as :class:`Stagnation` against a transient
-    plateau early in a stage: the stage stops only once it has run at least
+    plateau early in a phase: the phase stops only once it has run at least
     ``n_min`` iterations *and* ``criterion`` asks to stop, with the reason of
     ``criterion``. The hard cap stays the ``max_iter`` of ``criterion``, e.g.::
 

@@ -229,14 +229,14 @@ class _StageRecorder(PhaseCriterion):
 
 
 def test_criterion_is_told_the_stage_of_every_phase(make_model):
-    stage_criterion, final_criterion = _StageRecorder(), _StageRecorder()
+    phase_criterion, final_criterion = _StageRecorder(), _StageRecorder()
     GreedyTrainer(
         make_model(),
-        phases=[_adam(stage_criterion), _adam(stage_criterion)],
+        phases=[_adam(phase_criterion), _adam(phase_criterion)],
         stage_criterion=MaxStages(3),
         final_phases=[_adam(final_criterion)],
     ).run()
-    assert stage_criterion.stages == [0, 0, 1, 1, 2, 2]
+    assert phase_criterion.stages == [0, 0, 1, 1, 2, 2]
     assert final_criterion.stages == [3]  # final phases: number of stages run
 
 

@@ -82,14 +82,18 @@ def test_p1_field_jumps_at_a_split_node():
     positions, elements = bars(3)
     positions, elements, parent = split_nodes(positions, elements, [1])
     connectivity = Connectivity(torch.arange(parent.numel()), elements)
-    mesh = Mesh(connectivity, Field(name="x", connectivity=connectivity, values=positions))
+    mesh = Mesh(
+        connectivity, Field(name="x", connectivity=connectivity, values=positions)
+    )
     # u = 1 left of x = 1, u = -2 right of it (copies 1 and 2 of node 1)
     values = torch.tensor([[1.0], [1.0], [-2.0], [-2.0], [-2.0]])
     u = Field(name="u", connectivity=connectivity, values=values)
     sf = LinearBar()
     interpolator = PointWiseInterpolator(mesh, sf, u, IsoparametricMapping1D(sf, mesh))
 
-    out = interpolator.at_position(torch.tensor([[0.5], [1.0 - 1e-4], [1.0 + 1e-4], [2.5]]))
+    out = interpolator.at_position(
+        torch.tensor([[0.5], [1.0 - 1e-4], [1.0 + 1e-4], [2.5]])
+    )
 
     assert out.reshape(-1).tolist() == pytest.approx([1.0, 1.0, -2.0, -2.0], rel=1e-6)
 
@@ -127,7 +131,9 @@ def test_unreferenced_node_is_dropped():
     new_positions, _, parent = split_nodes(positions, elements, ())
 
     assert parent.tolist() == [0, 1, 2, 3]
-    assert new_positions.reshape(-1).tolist() == pytest.approx([0.0, 1.0, 2.0, 3.0], rel=1e-12)
+    assert new_positions.reshape(-1).tolist() == pytest.approx(
+        [0.0, 1.0, 2.0, 3.0], rel=1e-12
+    )
 
 
 def test_gradient_flows_to_parent_positions():
@@ -152,7 +158,9 @@ def test_nodes_numbered_in_order_of_first_appearance():
 
     assert new_elements.tolist() == [[0, 1], [1, 2], [2, 3]]
     assert parent.tolist() == [2, 0, 3, 1]
-    assert new_positions.reshape(-1).tolist() == pytest.approx([0.0, 1.0, 2.0, 3.0], rel=1e-12)
+    assert new_positions.reshape(-1).tolist() == pytest.approx(
+        [0.0, 1.0, 2.0, 3.0], rel=1e-12
+    )
 
 
 @pytest.mark.parametrize(

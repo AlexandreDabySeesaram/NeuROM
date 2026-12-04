@@ -100,19 +100,27 @@ def test_fixed_iterations():
 
 
 def test_min_iterations_ignores_stagnation_before_n_min():
-    criterion = MinIterations(Stagnation(tol=1e-4, patience=0, no_improvement=None), n_min=4)
+    criterion = MinIterations(
+        Stagnation(tol=1e-4, patience=0, no_improvement=None), n_min=4
+    )
     assert criterion.stop_reason([1.0, 1.0, 1.0]) is None
     assert criterion.stop_reason([1.0, 1.0, 1.0, 1.0]) == "stagnated"
 
 
 def test_min_iterations_needs_the_wrapped_criterion_to_stop():
-    criterion = MinIterations(Stagnation(tol=1e-4, patience=0, no_improvement=None), n_min=2)
+    criterion = MinIterations(
+        Stagnation(tol=1e-4, patience=0, no_improvement=None), n_min=2
+    )
     assert criterion.stop_reason([4.0, 3.0, 2.0]) is None
 
 
 def test_min_iterations_keeps_the_cap_and_the_stage_of_the_wrapped_criterion():
-    inner = Stagnation(tol=lambda m: 1e-1 if m == 0 else 1e-6, patience=0,
-                       no_improvement=None, max_iter=7)
+    inner = Stagnation(
+        tol=lambda m: 1e-1 if m == 0 else 1e-6,
+        patience=0,
+        no_improvement=None,
+        max_iter=7,
+    )
     criterion = MinIterations(inner, n_min=2)
     assert criterion.max_iter == 7
     criterion.start(1)

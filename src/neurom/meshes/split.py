@@ -86,14 +86,20 @@ def _split_set(nodes, n_nodes):
     """The set of node indices to split, checked (see `split_nodes`)."""
     if isinstance(nodes, str):
         if nodes != "all":
-            raise ValueError(f'nodes must be "all" or a sequence of indices, got {nodes!r}')
+            raise ValueError(
+                f'nodes must be "all" or a sequence of indices, got {nodes!r}'
+            )
         return set(range(n_nodes))
     try:
         indices = torch.as_tensor(nodes).reshape(-1)
     except (TypeError, ValueError, RuntimeError) as error:
-        raise ValueError(f"nodes must be a sequence of integer indices, got {nodes!r}") from error
+        raise ValueError(
+            f"nodes must be a sequence of integer indices, got {nodes!r}"
+        ) from error
     if indices.numel() > 0 and (
-        indices.dtype == torch.bool or indices.is_floating_point() or indices.is_complex()
+        indices.dtype == torch.bool
+        or indices.is_floating_point()
+        or indices.is_complex()
     ):
         raise ValueError(f"nodes must hold integer indices, got dtype {indices.dtype}")
     split = set(indices.tolist())

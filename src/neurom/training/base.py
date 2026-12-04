@@ -206,7 +206,11 @@ class PGDTrainer(ABC):
             while not (reason := phase.criterion.stop_reason(losses)):
                 loss = self.step()
                 phase.criterion.observe(
-                    [p for group in self.optimizer.param_groups for p in group["params"]]
+                    [
+                        p
+                        for group in self.optimizer.param_groups
+                        for p in group["params"]
+                    ]
                 )
                 losses.append(loss)
                 record.losses.append(loss)

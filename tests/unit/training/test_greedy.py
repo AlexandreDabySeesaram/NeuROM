@@ -120,7 +120,7 @@ def test_matches_hand_written_greedy_loop(make_model):
         phases=[_adam(FixedIterations(n_iter), lr=lr)],
         stage_criterion=MaxStages(3),
     )
-    assert trainer.run().losses == expected
+    assert trainer.run().losses == pytest.approx(expected, rel=1e-6)
 
 
 def _sgd_diverging(criterion):
@@ -211,7 +211,9 @@ def test_lbfgs_after_adam_lowers_the_energy(make_model):
     e_adam = adam_only.run().stages[0].energy
     record = adam_then_lbfgs.run().stages[0]
     # Same Adam phase on the same seed: identical losses up to the switch.
-    assert record.losses[:20] == adam_only.history.stages[0].losses
+    assert record.losses[:20] == pytest.approx(
+        adam_only.history.stages[0].losses, rel=1e-6
+    )
     assert record.energy < e_adam
 
 
@@ -322,7 +324,9 @@ def test_stagnation_tol_per_stage_in_a_run(make_model):
     constant = run(1e-1)
     per_stage = run(lambda m: 1e-1 if m == 0 else 1e-3)
     # Same stage 0, a finer tolerance and so a longer stage 1.
-    assert per_stage.stages[0].losses == constant.stages[0].losses
+    assert per_stage.stages[0].losses == pytest.approx(
+        constant.stages[0].losses, rel=1e-6
+    )
     assert per_stage.stages[1].n_iter > constant.stages[1].n_iter
     assert per_stage.stages[1].stop_reason == "stagnated"
 

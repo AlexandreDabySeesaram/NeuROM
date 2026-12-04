@@ -407,3 +407,30 @@ def test_watch_stops_a_run_on_a_quantity_of_the_model(make_model):
     assert record.n_iter < 500
     assert criterion.values[-1] < -1.3
     assert all(v >= -1.3 for v in criterion.values[:-1])
+    # One value per step, read after the update: the loss of the next step,
+    # and the final energy for the last one.
+    assert len(criterion.values) == record.n_iter
+    assert criterion.values[:-1] == pytest.approx(record.losses[1:], rel=1e-6)
+    assert criterion.values[-1] == pytest.approx(record.final_energy, rel=1e-6)
+
+
+def test_watch_patience_in_a_run(make_model):
+    def energy(model):
+        return model.loss(model())
+
+    def below(e):
+        return e < -1.3
+
+    criterion = Watch(energy, stop_if=below, patience=3, max_iter=500, reason="low")
+    record = (
+        GreedyTrainer(
+            make_model(), phases=[_adam(criterion)], stage_criterion=MaxStages(1)
+        )
+        .run()
+        .stages[0]
+    )
+    values = criterion.values
+    assert record.stop_reason == "low"
+    # Stops at the first step that ends 4 values in a row below the threshold.
+    runs = [all(below(v) for v in values[k - 3 : k + 1]) for k in range(3, len(values))]
+    assert runs[-1] and not any(runs[:-1])

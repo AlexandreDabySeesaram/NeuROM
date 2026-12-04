@@ -217,6 +217,15 @@ def test_watch_restarts_at_every_phase_and_caps():
     assert criterion.stop_reason(_watched(criterion, [1.0, 1.0, 1.0])) == "max_iter"
 
 
+def test_watch_evaluates_the_quantity_without_gradient_tracking():
+    def quantity(model):
+        assert not torch.is_grad_enabled()
+        return model.value
+
+    criterion = Watch(quantity, stop_if=lambda v: v > 10.0)
+    assert criterion.stop_reason(_watched(criterion, [20.0])) == "watch"
+
+
 def test_watch_rejects_an_empty_reason():
     with pytest.raises(ValueError, match="non-empty"):
         _watch(reason="")

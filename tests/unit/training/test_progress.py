@@ -6,11 +6,13 @@ from neurom.training import (
     FixedIterations,
     GreedyTrainer,
     MaxStages,
+    MinIterations,
     Phase,
     ProgressLog,
     ProgressReporter,
     Stagnation,
 )
+from neurom.training.progress import _duration
 
 torch.set_default_dtype(torch.float32)
 
@@ -148,6 +150,20 @@ def test_log_every_fraction_of_max_iter(make_model):
     assert _logged_iterations(stream) == list(range(2, 21, 2))
 
 
+def test_log_every_fraction_reads_max_iter_through_min_iterations(make_model):
+    stream = io.StringIO()
+    criterion = MinIterations(
+        Stagnation(tol=0.0, patience=0, no_improvement=None, max_iter=20), n_min=5
+    )
+    GreedyTrainer(
+        make_model(),
+        phases=[Phase(lambda p: torch.optim.Adam(p, lr=0.1), criterion, "adam")],
+        enrichment_criterion=MaxStages(1),
+        progress=ProgressLog(every=0.1, stream=stream),
+    ).enrich()
+    assert _logged_iterations(stream) == list(range(2, 21, 2))
+
+
 def test_log_every_fraction_without_max_iter_prints_no_iteration(make_model):
     stream = io.StringIO()
     GreedyTrainer(
@@ -170,3 +186,10 @@ def test_log_every_per_phase(make_model):
     assert _logged_iterations(stream) == [2, 4]
     assert _logged_iterations(stream, "second") == [1, 2, 3]
     assert _logged_iterations(stream, "quiet") == []
+
+
+def test_duration_in_seconds_then_minutes():
+    assert _duration(12.34) == "12.3 s"
+    assert _duration(59.94) == "59.9 s"
+    assert _duration(192.4) == "3 min 12 s"
+    assert _duration(3600.0) == "60 min 00 s"

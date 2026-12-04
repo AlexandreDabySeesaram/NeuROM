@@ -142,7 +142,7 @@ def _observed(criterion, norms):
     model = torch.nn.Linear(1, 1, bias=False)
     for n in norms:
         model.weight.grad = torch.tensor([[float(n)]])
-        criterion.observe(model)
+        criterion.observe(model, [model.weight])
     return [0.0] * len(norms)
 
 
@@ -189,7 +189,7 @@ def _watched(criterion, values):
     """Feed `values` to `criterion` as quantities of the model; return the losses."""
     criterion.start(0)
     for v in values:
-        criterion.observe(_Value(v))
+        criterion.observe(_Value(v), [])
     return [0.0] * len(values)
 
 

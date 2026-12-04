@@ -343,6 +343,20 @@ def test_gradient_norm_stops_a_run(make_model):
     assert history.stages[-1].energy == pytest.approx(-4.0 / 3.0, rel=1e-4)
 
 
+def test_gradient_norm_reads_only_the_optimized_parameters(make_model):
+    """A factory may keep only some of the trainable parameters: the others
+    are never zeroed and accumulate their gradient, which GradientNorm must
+    not read. With lr = 0, the gradient it reads cannot change."""
+    criterion = GradientNorm(tol=1e-9, patience=0, max_iter=5)
+    GreedyTrainer(
+        make_model(),
+        phases=[Phase(lambda p: torch.optim.Adam(p[:1], lr=0.0), criterion, "adam")],
+        stage_criterion=MaxStages(1),
+    ).run()
+    assert len(criterion.norms) == 5
+    assert criterion.norms == pytest.approx([criterion.norms[0]] * 5, rel=1e-6)
+
+
 def test_gradient_norm_through_min_iterations_in_a_run(make_model):
     history = GreedyTrainer(
         make_model(),

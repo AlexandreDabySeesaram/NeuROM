@@ -1,13 +1,19 @@
+import math
+
 import pytest
 import torch
 
 from neurom.training import (
+    AnyOf,
     FixedIterations,
+    GradientNorm,
     GreedyTrainer,
     MaxStages,
+    MinIterations,
     Phase,
     StageCriterion,
     Stagnation,
+    Usefulness,
 )
 
 torch.set_default_dtype(torch.float32)
@@ -116,24 +122,54 @@ def test_matches_hand_written_greedy_loop(make_model):
     assert trainer.enrich().losses == expected
 
 
+def _sgd_diverging(criterion):
+    return Phase(lambda p: torch.optim.SGD(p, lr=1e30), criterion, "sgd")
+
+
 def test_diverged_stage_stops_the_run(make_model):
     model = make_model()
     trainer = GreedyTrainer(
         model,
-        phases=[Phase(lambda p: torch.optim.SGD(p, lr=1e30), FixedIterations(50))],
+        phases=[_sgd_diverging(FixedIterations(50))],
         enrichment_criterion=MaxStages(3),
+        final_phases=[_adam(FixedIterations(5))],
     )
     history = trainer.enrich()
     assert history.stop_reason == "diverged"
     assert history.stages[-1].stop_reason == "diverged"
     assert len(history.stages) == 1
+    # The stage ends at the first non-finite loss, not after the 50 iterations.
+    assert history.stages[-1].n_iter < 50
+    assert not math.isfinite(history.stages[-1].losses[-1])
+    # The final phases are skipped.
+    assert history.final is None
+
+
+def test_diverged_phase_skips_the_next_phases(make_model):
+    history = GreedyTrainer(
+        make_model(),
+        phases=[_sgd_diverging(FixedIterations(50)), _adam(FixedIterations(5))],
+    ).enrich()
+    assert set(history.stages[0].phases) == {"sgd"}
+
+
+def test_diverged_final_phases_mark_the_run_diverged(make_model):
+    history = GreedyTrainer(
+        make_model(),
+        phases=[_adam(FixedIterations(5))],
+        enrichment_criterion=MaxStages(2),
+        final_phases=[_sgd_diverging(FixedIterations(50))],
+    ).enrich()
+    assert [s.stop_reason for s in history.stages] == ["n_iter", "n_iter"]
+    assert history.final.stop_reason == "diverged"
+    assert history.stop_reason == "diverged"
 
 
 def test_nothing_trainable_raises(make_model):
     model = make_model()
     trainer = GreedyTrainer(model)
     model.decomposition.freeze_all()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="No trainable parameters"):
         trainer.make_optimizer(lambda p: torch.optim.Adam(p))
 
 
@@ -143,14 +179,18 @@ def test_nothing_trainable_raises(make_model):
 def test_phases_run_in_order_with_their_own_criterion(make_model):
     trainer = GreedyTrainer(
         make_model(),
-        phases=[_adam(FixedIterations(7)), _lbfgs(FixedIterations(3))],
+        phases=[
+            _adam(FixedIterations(7)),
+            # tol = 0: never stagnates, stops on its cap.
+            _lbfgs(Stagnation(tol=0.0, patience=0, no_improvement=None, max_iter=3)),
+        ],
         enrichment_criterion=MaxStages(2),
     )
     history = trainer.enrich()
     for record in history.stages:
         assert record.phases == ["adam"] * 7 + ["lbfgs"] * 3
         assert record.n_iter == 10
-        assert record.stop_reason == "n_iter"
+        assert record.stop_reason == "max_iter"  # the reason of the last phase
 
 
 def test_phase_already_met_is_skipped(make_model):
@@ -230,10 +270,110 @@ def test_final_phases_train_what_the_last_stage_left_trainable(make_model):
         model, phases=[_adam(FixedIterations(5))], enrichment_criterion=MaxStages(2)
     )
     trainer.enrich()
-    before = _values(model.decomposition, 0)
+    before = [_values(model.decomposition, m) for m in range(2)]
     trainer.final_phases = [_adam(FixedIterations(5))]
-    trainer.finish()
-    # Greedy: mode 0 stays frozen during the final phases.
-    assert all(
-        torch.equal(b, a) for b, a in zip(before, _values(model.decomposition, 0))
+    record = trainer.finish()
+    assert record.n_iter == 5
+    after = [_values(model.decomposition, m) for m in range(2)]
+    # Greedy: mode 0 stays frozen during the final phases, mode 1 is trained.
+    assert all(torch.equal(b, a) for b, a in zip(before[0], after[0]))
+    assert not all(torch.equal(b, a) for b, a in zip(before[1], after[1]))
+
+
+# --- criteria combined in a run -----------------------------------------
+
+
+def _lbfgs_one_iteration(criterion):
+    """One LBFGS iteration per step. max_eval: its default, max_iter * 5 // 4 = 1,
+    leaves a single evaluation to the line search, which then stalls."""
+    return Phase(
+        lambda p: torch.optim.LBFGS(
+            p, max_iter=1, max_eval=25, line_search_fn="strong_wolfe"
+        ),
+        criterion,
+        "lbfgs",
     )
+
+
+def test_min_iterations_delays_the_stagnation_of_every_stage(make_model):
+    def run(criterion):
+        return GreedyTrainer(
+            make_model(), phases=[_adam(criterion)], enrichment_criterion=MaxStages(2)
+        ).enrich()
+
+    def stagnation():
+        return Stagnation(tol=1e-1, patience=0, no_improvement=None, max_iter=500)
+
+    alone = run(stagnation())
+    assert all(s.n_iter < 30 for s in alone.stages)  # stagnates early on its own
+    delayed = run(MinIterations(stagnation(), n_min=30))
+    assert [s.n_iter for s in delayed.stages] == [30, 30]
+    assert [s.stop_reason for s in delayed.stages] == ["stagnated", "stagnated"]
+
+
+def test_stagnation_tol_per_stage_in_a_run(make_model):
+    def run(tol):
+        criterion = Stagnation(tol=tol, patience=0, no_improvement=None, max_iter=500)
+        return GreedyTrainer(
+            make_model(), phases=[_adam(criterion)], enrichment_criterion=MaxStages(2)
+        ).enrich()
+
+    constant = run(1e-1)
+    per_stage = run(lambda m: 1e-1 if m == 0 else 1e-3)
+    # Same stage 0, a finer tolerance and so a longer stage 1.
+    assert per_stage.stages[0].losses == constant.stages[0].losses
+    assert per_stage.stages[1].n_iter > constant.stages[1].n_iter
+    assert per_stage.stages[1].stop_reason == "stagnated"
+
+
+def test_gradient_norm_stops_a_run(make_model):
+    """The trainer feeds the gradients to the criterion (`observe`): without
+    them, GradientNorm would run every stage up to max_iter."""
+    model = make_model()
+    history = GreedyTrainer(
+        model,
+        phases=[_lbfgs_one_iteration(GradientNorm(tol=1e-3, patience=0, max_iter=200))],
+        enrichment_criterion=MaxStages(2),
+    ).enrich()
+    # One criterion for every stage: `start` gives each stage its own g_0, so
+    # stage 1 is not stopped at once by the small gradients of stage 0.
+    assert [s.stop_reason for s in history.stages] == ["grad_norm", "grad_norm"]
+    assert all(1 < s.n_iter < 200 for s in history.stages)
+    assert history.stages[-1].energy == pytest.approx(-4.0 / 3.0, rel=1e-4)
+
+
+def test_gradient_norm_through_min_iterations_in_a_run(make_model):
+    history = GreedyTrainer(
+        make_model(),
+        phases=[
+            _lbfgs_one_iteration(
+                MinIterations(
+                    GradientNorm(tol=1e-3, patience=0, max_iter=200), n_min=30
+                )
+            )
+        ],
+        enrichment_criterion=MaxStages(2),
+    ).enrich()
+    assert [s.n_iter for s in history.stages] == [30, 30]
+    assert [s.stop_reason for s in history.stages] == ["grad_norm", "grad_norm"]
+
+
+def _stages_and_reason(history):
+    return len(history.stages), history.stop_reason
+
+
+def test_usefulness_with_max_stages_in_a_greedy_run(make_model):
+    def run(lr):
+        return GreedyTrainer(
+            make_model(),
+            phases=[_adam(Stagnation(tol=1e-4), lr=lr)],
+            enrichment_criterion=AnyOf(Usefulness(tol=1e-4), MaxStages(4)),
+        ).enrich()
+
+    # lr = 0.1: Adam oscillates, the second mode never lowers the loss 15
+    # times in a row and is judged useless.
+    useless = run(0.1)
+    assert _stages_and_reason(useless) == (2, "useless_mode")
+    # lr = 0.02: every mode is useful, MaxStages ends the run.
+    capped = run(0.02)
+    assert _stages_and_reason(capped) == (4, "n_stages")

@@ -41,14 +41,16 @@ def test_stagnation_count_restarts_after_a_move():
 
 
 def test_stagnation_uses_the_relative_decrease_of_the_paper():
-    # |d| = 2 |L_{k-1} - L_k| / |L_{k-1} + L_k| = 2 * 2 / 2e4 = 2e-4 between 1e4 +- 1.
-    flat = [1e4 + 1, 1e4 - 1] * 2
+    # d = 2 (L_{k-1} - L_k) / |L_{k-1} + L_k| = 2 * 0.5 / 1.5 = 2/3 from 1 to 0.5.
+    # Other formulas fall on the other side of tol = 0.6: 0.5 / |L_{k-1}| = 0.5,
+    # without the factor 2: 1/3.
+    losses = [1.0, 0.5]
     assert (
-        Stagnation(tol=3e-4, patience=2, no_improvement=None).stop_reason(flat)
+        Stagnation(tol=0.7, patience=0, no_improvement=None).stop_reason(losses)
         == "stagnated"
     )
     assert (
-        Stagnation(tol=1e-4, patience=2, no_improvement=None).stop_reason(flat) is None
+        Stagnation(tol=0.6, patience=0, no_improvement=None).stop_reason(losses) is None
     )
 
 
@@ -59,10 +61,14 @@ def test_stagnation_without_a_new_minimum():
     assert criterion.stop_reason([1.0, 3.0, 2.0, 3.0]) is None  # too short to tell
     assert criterion.stop_reason([1.0, 3.0, 2.0, 3.0, 2.0]) == "no_improvement"
     assert criterion.stop_reason([1.0, 3.0, 2.0, 3.0, 0.5]) is None
+    # Equal to the old minimum is not a new minimum.
+    assert criterion.stop_reason([1.0, 3.0, 2.0, 3.0, 1.0]) == "no_improvement"
 
 
 def test_stagnation_max_iter_wins():
-    assert Stagnation(max_iter=3).stop_reason([3.0, 2.0, 1.0]) == "max_iter"
+    # Flat losses: stagnation would fire too, max_iter is checked first.
+    criterion = Stagnation(tol=1e-4, patience=0, no_improvement=None, max_iter=3)
+    assert criterion.stop_reason([1.0, 1.0, 1.0]) == "max_iter"
 
 
 def test_stagnation_tol_per_stage():
@@ -124,7 +130,7 @@ def test_min_iterations_keeps_the_cap_and_the_stage_of_the_wrapped_criterion():
     criterion = MinIterations(inner, n_min=2)
     assert criterion.max_iter == 7
     criterion.start(1)
-    assert inner.stage_tol == 1e-6
+    assert inner.stage_tol == pytest.approx(1e-6, rel=1e-12)
     assert criterion.stop_reason([1.0] * 7) == "max_iter"
 
 
@@ -142,6 +148,10 @@ def test_gradient_norm_is_relative_to_the_first_step():
     criterion = GradientNorm(tol=1e-2, patience=0)
     assert criterion.stop_reason(_observed(criterion, [100.0, 2.0])) is None
     assert criterion.stop_reason(_observed(criterion, [100.0, 0.5])) == "grad_norm"
+    # Relative to g_0, not to the largest norm: 50 > 0.6 * 1 (but < 0.6 * 100).
+    criterion = GradientNorm(tol=0.6, patience=0)
+    assert criterion.stop_reason(_observed(criterion, [1.0, 100.0, 50.0])) is None
+    assert criterion.stop_reason(_observed(criterion, [1.0, 100.0, 0.5])) == "grad_norm"
 
 
 def test_gradient_norm_needs_more_than_patience_converged_steps():
@@ -190,8 +200,12 @@ def test_usefulness_count_restarts_on_stagnation():
 
 
 def test_usefulness_ignores_an_increase():
-    stages = _records([1.0], [1.0, 0.9, 1.0, 0.9, 0.8])  # +, up, +, +
+    # Does not restart the count: +, up, +, + is 3 decreases in a row.
+    stages = _records([1.0], [1.0, 0.9, 1.0, 0.9, 0.8])
     assert Usefulness(tol=1e-4, min_useful=3).stop_reason(stages) is None
+    # Does not count: +, up, + is only 2 decreases.
+    stages = _records([1.0], [1.0, 0.9, 1.0, 0.9])
+    assert Usefulness(tol=1e-4, min_useful=3).stop_reason(stages) == "useless_mode"
 
 
 # --- MaxStages ----------------------------------------------------------
@@ -215,7 +229,7 @@ def test_relative_gain_needs_two_stages():
 
 
 def test_relative_gain_converged_below_tol():
-    # gain 1e-3 relative to |E| = 100
+    # gain 0.01 / max(|E|) = 0.01 / 100.01, just below 1e-4
     assert RelativeGain(tol=1e-4).stop_reason(_stages(-100.0, -100.01)) == "converged"
 
 
@@ -248,6 +262,34 @@ def test_any_of_returns_the_first_stop_reason():
     criterion = AnyOf(RelativeGain(tol=1e-4), MaxStages(2))
     assert criterion.stop_reason(_stages(-1.0, -2.0)) == "n_stages"
     assert criterion.stop_reason(_stages(-1.0, -1.0)) == "converged"
+
+
+def test_any_of_usefulness_and_max_stages_in_both_orders():
+    def usefulness():
+        return Usefulness(tol=1e-4, min_useful=3)
+
+    useful = _records([1.0], [1.0, 0.9, 0.81, 0.729])  # 3 decreases in a row
+    useless = _records([1.0], [1.0, 1.0])
+    # Only one stops: its reason, whatever the order.
+    for order in [(usefulness(), MaxStages(2)), (MaxStages(2), usefulness())]:
+        assert AnyOf(*order).stop_reason(useful) == "n_stages"
+    for order in [(usefulness(), MaxStages(5)), (MaxStages(5), usefulness())]:
+        assert AnyOf(*order).stop_reason(useless) == "useless_mode"
+        assert AnyOf(*order).stop_reason(useful) is None
+    # Both stop: the first one in the order gives the reason.
+    assert AnyOf(usefulness(), MaxStages(2)).stop_reason(useless) == "useless_mode"
+    assert AnyOf(MaxStages(2), usefulness()).stop_reason(useless) == "n_stages"
+
+
+def test_any_of_nested():
+    criterion = AnyOf(AnyOf(RelativeGain(tol=1e-4), MaxStages(5)), MaxStages(2))
+    assert criterion.stop_reason(_stages(-1.0, -1.0)) == "converged"
+    assert criterion.stop_reason(_stages(-1.0, -2.0)) == "n_stages"
+    assert criterion.stop_reason(_stages(-1.0)) is None
+
+
+def test_any_of_nothing_never_stops():
+    assert AnyOf().stop_reason(_stages(-1.0, -1.0)) is None
 
 
 # --- history ------------------------------------------------------------

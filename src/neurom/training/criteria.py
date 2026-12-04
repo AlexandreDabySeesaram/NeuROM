@@ -1,8 +1,8 @@
 """Stopping criteria for PGD training.
 
-Two protocols, because the two decisions see different data: a stage criterion
-watches the per-iteration losses of one stage, an enrichment criterion watches
-the completed stages. They are injected into the trainer rather than overridden
+Two protocols, because the two decisions see different data: a phase criterion
+watches the per-iteration losses of one phase, a stage criterion watches the
+completed stages. They are injected into the trainer rather than overridden
 as methods, so the stopping rule and the training strategy stay independent.
 
 Each returns a short reason string to stop, or None to continue, so the history
@@ -14,8 +14,8 @@ from abc import ABC, abstractmethod
 import torch
 
 
-class StageCriterion(ABC):
-    """Decides when one training stage has finished."""
+class PhaseCriterion(ABC):
+    """Decides when one phase of a stage has finished."""
 
     def start(self, stage_index):
         """A phase using this criterion is about to run; no-op by default.
@@ -46,12 +46,12 @@ class StageCriterion(ABC):
         """Return a short reason to stop, or None to continue.
 
         Args:
-            losses (list[float]): Every loss recorded so far in this stage.
+            losses (list[float]): Every loss recorded so far in this phase.
         """
 
 
-class EnrichmentCriterion(ABC):
-    """Decides when to stop starting new stages."""
+class StageCriterion(ABC):
+    """Decides whether to start one more stage."""
 
     @abstractmethod
     def stop_reason(self, stages):
@@ -68,7 +68,7 @@ def _relative_decrease(previous, current):
     return (previous - current) / max(abs(0.5 * (previous + current)), 1e-30)
 
 
-class Stagnation(StageCriterion):
+class Stagnation(PhaseCriterion):
     """Stop when the loss stagnates, the mode-addition rule of Algorithm 1 in
     Daby-Seesaram et al. (2026), Part II.
 
@@ -138,7 +138,7 @@ class Stagnation(StageCriterion):
         return None
 
 
-class GradientNorm(StageCriterion):
+class GradientNorm(PhaseCriterion):
     """Stop when the gradient norm, relative to its value at the start of the
     phase, stays below ``tol``.
 
@@ -198,7 +198,7 @@ class GradientNorm(StageCriterion):
         return None
 
 
-class FixedIterations(StageCriterion):
+class FixedIterations(PhaseCriterion):
     """Run exactly ``n_iter`` iterations per stage.
 
     Reproducible, blind to convergence: reproduces a hand-written loop of
@@ -215,7 +215,7 @@ class FixedIterations(StageCriterion):
         return "n_iter" if len(losses) >= self.n_iter else None
 
 
-class MinIterations(StageCriterion):
+class MinIterations(PhaseCriterion):
     """Never stop a stage before ``n_min`` iterations, then defer to ``criterion``.
 
     Guards a convergence test such as :class:`Stagnation` against a transient
@@ -226,7 +226,7 @@ class MinIterations(StageCriterion):
         MinIterations(Stagnation(tol=1e-4, patience=10, max_iter=5000), n_min=500)
 
     Args:
-        criterion (StageCriterion): Criterion consulted from ``n_min``
+        criterion (PhaseCriterion): Criterion consulted from ``n_min``
             iterations on.
         n_min (int): Iterations run before ``criterion`` is consulted.
     """
@@ -258,7 +258,7 @@ class MinIterations(StageCriterion):
         return self.criterion.stop_reason(losses)
 
 
-class RelativeGain(EnrichmentCriterion):
+class RelativeGain(StageCriterion):
     """Stop enriching when a stage barely improved on the previous one.
 
     Stops with ``"converged"`` when
@@ -287,7 +287,7 @@ class RelativeGain(EnrichmentCriterion):
         return None
 
 
-class Usefulness(EnrichmentCriterion):
+class Usefulness(StageCriterion):
     """Stop enriching when the last mode did not help, the stopping rule of
     Algorithm 1 in Daby-Seesaram et al. (2026), Part II.
 
@@ -327,7 +327,7 @@ class Usefulness(EnrichmentCriterion):
         return "useless_mode"
 
 
-class MaxStages(EnrichmentCriterion):
+class MaxStages(StageCriterion):
     """Stop after ``n_stages`` stages.
 
     Args:
@@ -341,14 +341,14 @@ class MaxStages(EnrichmentCriterion):
         return "n_stages" if len(stages) >= self.n_stages else None
 
 
-class AnyOf(EnrichmentCriterion):
+class AnyOf(StageCriterion):
     """Stop as soon as any of the given criteria asks to stop.
 
     The criteria are queried in order; the reason of the first one that stops
     is returned, so the history still says which rule ended the run.
 
     Args:
-        *criteria (EnrichmentCriterion): Criteria to combine, e.g.
+        *criteria (StageCriterion): Criteria to combine, e.g.
             ``AnyOf(RelativeGain(1e-4), MaxStages(10))``.
     """
 

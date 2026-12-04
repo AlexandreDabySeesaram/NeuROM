@@ -2,8 +2,8 @@
 
 from neurom.training.history import StageRecord, TrainingHistory
 from neurom.training.criteria import (
+    PhaseCriterion,
     StageCriterion,
-    EnrichmentCriterion,
     Stagnation,
     FixedIterations,
     GradientNorm,
@@ -21,8 +21,8 @@ from neurom.training.simultaneous import SimultaneousTrainer
 __all__ = [
     "StageRecord",
     "TrainingHistory",
+    "PhaseCriterion",
     "StageCriterion",
-    "EnrichmentCriterion",
     "Stagnation",
     "FixedIterations",
     "GradientNorm",

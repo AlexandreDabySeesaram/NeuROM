@@ -53,10 +53,10 @@ def test_hooks_are_called_in_order(make_model):
     trainer = GreedyTrainer(
         make_model(),
         phases=[_phase("adam", 2), _phase("second", 1)],
-        enrichment_criterion=MaxStages(2),
+        stage_criterion=MaxStages(2),
         progress=recorder,
     )
-    trainer.enrich()
+    trainer.run()
 
     def one_stage(m):
         return [
@@ -79,9 +79,9 @@ def test_update_count_matches_the_record(make_model):
     history = GreedyTrainer(
         make_model(),
         phases=[_phase("adam", 4)],
-        enrichment_criterion=MaxStages(3),
+        stage_criterion=MaxStages(3),
         progress=recorder,
-    ).enrich()
+    ).run()
     n_updates = sum(1 for call in recorder.calls if call[0] == "update")
     assert n_updates == sum(record.n_iter for record in history.stages)
 
@@ -91,9 +91,9 @@ def test_log_writes_one_line_per_event(make_model):
     GreedyTrainer(
         make_model(),
         phases=[_phase("adam", 4)],
-        enrichment_criterion=MaxStages(2),
+        stage_criterion=MaxStages(2),
         progress=ProgressLog(every=2, stream=stream),
-    ).enrich()
+    ).run()
     lines = stream.getvalue().splitlines()
     assert lines[0] == "mode 0: start"
     assert [line.split()[2] for line in lines if line.startswith("  adam   it")] == [
@@ -109,8 +109,8 @@ def test_log_writes_one_line_per_event(make_model):
 
 def test_silent_by_default(make_model, capsys):
     GreedyTrainer(
-        make_model(), phases=[_phase("adam", 3)], enrichment_criterion=MaxStages(2)
-    ).enrich()
+        make_model(), phases=[_phase("adam", 3)], stage_criterion=MaxStages(2)
+    ).run()
     assert capsys.readouterr().out == ""
 
 
@@ -119,10 +119,10 @@ def test_log_reports_the_final_phases(make_model):
     GreedyTrainer(
         make_model(),
         phases=[_phase("adam", 2)],
-        enrichment_criterion=MaxStages(1),
+        stage_criterion=MaxStages(1),
         final_phases=[_phase("polish", 3)],
         progress=ProgressLog(every=None, stream=stream),
-    ).enrich()
+    ).run()
     lines = stream.getvalue().splitlines()
     assert lines[-4] == "final: start"
     assert lines[-3].startswith("  polish done: 3 it, n_iter")
@@ -144,9 +144,9 @@ def test_log_every_fraction_of_max_iter(make_model):
     GreedyTrainer(
         make_model(),
         phases=[Phase(lambda p: torch.optim.Adam(p, lr=0.1), criterion, "adam")],
-        enrichment_criterion=MaxStages(1),
+        stage_criterion=MaxStages(1),
         progress=ProgressLog(every=0.1, stream=stream),
-    ).enrich()
+    ).run()
     assert _logged_iterations(stream) == list(range(2, 21, 2))
 
 
@@ -158,9 +158,9 @@ def test_log_every_fraction_reads_max_iter_through_min_iterations(make_model):
     GreedyTrainer(
         make_model(),
         phases=[Phase(lambda p: torch.optim.Adam(p, lr=0.1), criterion, "adam")],
-        enrichment_criterion=MaxStages(1),
+        stage_criterion=MaxStages(1),
         progress=ProgressLog(every=0.1, stream=stream),
-    ).enrich()
+    ).run()
     assert _logged_iterations(stream) == list(range(2, 21, 2))
 
 
@@ -169,9 +169,9 @@ def test_log_every_fraction_without_max_iter_prints_no_iteration(make_model):
     GreedyTrainer(
         make_model(),
         phases=[_phase("adam", 4)],
-        enrichment_criterion=MaxStages(1),
+        stage_criterion=MaxStages(1),
         progress=ProgressLog(every=0.5, stream=stream),
-    ).enrich()
+    ).run()
     assert _logged_iterations(stream) == []
 
 
@@ -180,9 +180,9 @@ def test_log_every_per_phase(make_model):
     GreedyTrainer(
         make_model(),
         phases=[_phase("adam", 4), _phase("second", 3), _phase("quiet", 2)],
-        enrichment_criterion=MaxStages(1),
+        stage_criterion=MaxStages(1),
         progress=ProgressLog(every={"adam": 2, "second": 1}, stream=stream),
-    ).enrich()
+    ).run()
     assert _logged_iterations(stream) == [2, 4]
     assert _logged_iterations(stream, "second") == [1, 2, 3]
     assert _logged_iterations(stream, "quiet") == []

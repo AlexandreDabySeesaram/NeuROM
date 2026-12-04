@@ -7,7 +7,7 @@ from typing import Callable
 
 import torch
 
-from neurom.training.criteria import MaxStages, StageCriterion, Stagnation
+from neurom.training.criteria import MaxStages, PhaseCriterion, Stagnation
 from neurom.training.history import StageRecord, TrainingHistory
 from neurom.training.progress import ProgressReporter
 
@@ -24,7 +24,7 @@ class Phase:
     Attributes:
         optimizer_factory (Callable): ``params -> Optimizer``. LBFGS works too
             (the step uses a closure).
-        criterion (StageCriterion): When this phase is done. Told the stage
+        criterion (PhaseCriterion): When this phase is done. Told the stage
             index when the phase starts (``criterion.start``), then checked
             before every iteration on this phase's own losses, so a criterion
             that is already met (e.g. ``FixedIterations(0)``) skips the phase.
@@ -32,7 +32,7 @@ class Phase:
     """
 
     optimizer_factory: Callable
-    criterion: StageCriterion
+    criterion: PhaseCriterion
     name: str = ""
 
 
@@ -59,7 +59,7 @@ class PGDTrainer(ABC):
         phases (list[Phase], optional): The phases of every stage. Defaults to
             a single Adam(lr=0.1) phase stopped by
             :class:`~neurom.training.criteria.Stagnation` (defaults of Algorithm 1).
-        enrichment_criterion (EnrichmentCriterion, optional): When to stop
+        stage_criterion (StageCriterion, optional): When to stop
             starting stages. Defaults to ``MaxStages(1)``.
         progress (ProgressReporter, optional): Told about every stage, phase
             and iteration, e.g. :class:`~neurom.training.progress.ProgressLog`.
@@ -73,20 +73,20 @@ class PGDTrainer(ABC):
     Attributes:
         optimizer (torch.optim.Optimizer): The current phase's optimizer, None
             before the first phase.
-        history (TrainingHistory): Accumulates across :meth:`enrich` calls.
+        history (TrainingHistory): Accumulates across :meth:`run` calls.
     """
 
     def __init__(
         self,
         model,
         phases=None,
-        enrichment_criterion=None,
+        stage_criterion=None,
         progress=None,
         final_phases=None,
     ):
         self.model = model
         self.phases = phases or _default_phases()
-        self.enrichment_criterion = enrichment_criterion or MaxStages(1)
+        self.stage_criterion = stage_criterion or MaxStages(1)
         self.progress = progress or ProgressReporter()
         self.final_phases = final_phases or []
         self.optimizer = None
@@ -125,7 +125,7 @@ class PGDTrainer(ABC):
         self.optimizer = optimizer_factory(params)
         return self.optimizer
 
-    def enrich(self):
+    def run(self):
         """Run stages until :meth:`should_add_stage` stops or a stage diverges,
         then the final phases (see :meth:`finish`).
 
@@ -267,7 +267,7 @@ class PGDTrainer(ABC):
         """
 
     def should_add_stage(self, stage_index):
-        """Run stage 0 unconditionally, then ask the enrichment criterion.
+        """Run stage 0 unconditionally, then ask the stage criterion.
 
         Overrides that stop should set ``self.history.stop_reason``.
 
@@ -279,7 +279,7 @@ class PGDTrainer(ABC):
         """
         if stage_index == 0:
             return True
-        reason = self.enrichment_criterion.stop_reason(self.history.stages)
+        reason = self.stage_criterion.stop_reason(self.history.stages)
         if reason:
             self.history.stop_reason = reason
             return False

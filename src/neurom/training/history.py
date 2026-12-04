@@ -55,7 +55,7 @@ class StageRecord:
 class TrainingHistory:
     """Every stage of a run, in order.
 
-    Accumulates across repeated ``enrich()`` calls, so a run can be resumed.
+    Accumulates across repeated ``run()`` calls, so a run can be resumed.
 
     Attributes:
         stages (list[StageRecord]): One record per completed stage.

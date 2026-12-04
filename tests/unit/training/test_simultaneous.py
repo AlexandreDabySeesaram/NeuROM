@@ -37,20 +37,20 @@ def _two_stages(make_model, trainer_class):
     """Run one stage, then resume for a second; return the trainer and mode 0 before/after."""
     model = make_model()
     trainer = trainer_class(
-        model, phases=[_adam(FixedIterations(20))], enrichment_criterion=MaxStages(1)
+        model, phases=[_adam(FixedIterations(20))], stage_criterion=MaxStages(1)
     )
-    trainer.enrich()
+    trainer.run()
     before = _values(model.decomposition, 0)
-    trainer.enrichment_criterion = MaxStages(2)
-    trainer.enrich()  # resumes with stage 1
+    trainer.stage_criterion = MaxStages(2)
+    trainer.run()  # resumes with stage 1
     return trainer, before, _values(model.decomposition, 0)
 
 
 def test_one_mode_per_stage(make_model):
     model = make_model()
     history = SimultaneousTrainer(
-        model, phases=[_adam(FixedIterations(5))], enrichment_criterion=MaxStages(3)
-    ).enrich()
+        model, phases=[_adam(FixedIterations(5))], stage_criterion=MaxStages(3)
+    ).run()
     assert model.decomposition.n_modes == 3
     assert [s.n_iter for s in history.stages] == [5, 5, 5]
     assert history.stop_reason == "n_stages"
@@ -78,7 +78,7 @@ def test_unfreezes_a_frozen_decomposition(make_model):
     model = make_model()
     model.decomposition.freeze_all()
     trainer = SimultaneousTrainer(model, phases=[_adam(FixedIterations(2))])
-    trainer.enrich()  # would raise "No trainable parameters" if left frozen
+    trainer.run()  # would raise "No trainable parameters" if left frozen
     assert all(f.values_reduced.requires_grad for f in model.decomposition.monoms[0])
 
 
@@ -92,7 +92,7 @@ def test_takes_exactly_one_phase(make_model):
 def test_rejects_lbfgs_as_the_stage_optimizer(make_model):
     trainer = SimultaneousTrainer(make_model(), phases=[_lbfgs(FixedIterations(2))])
     with pytest.raises(ValueError, match="final_phases"):
-        trainer.enrich()
+        trainer.run()
 
 
 # --- keep_optimizer=False -----------------------------------------------
@@ -103,9 +103,9 @@ def test_fresh_optimizer_trains_every_mode_with_a_new_one_per_stage(make_model):
         make_model(),
         keep_optimizer=False,
         phases=[_adam(FixedIterations(20))],
-        enrichment_criterion=MaxStages(2),
+        stage_criterion=MaxStages(2),
     )
-    trainer.enrich()
+    trainer.run()
     decomposition = trainer.model.decomposition
     mode0 = decomposition.mode_parameters(0)[0]
     assert int(trainer.optimizer.state[mode0]["step"]) == 20  # restarted at stage 1
@@ -120,8 +120,8 @@ def test_fresh_optimizer_allows_an_lbfgs_per_stage(make_model):
         phases=[
             _lbfgs(Stagnation(tol=1e-7, patience=0, no_improvement=None, max_iter=50))
         ],
-        enrichment_criterion=MaxStages(2),
-    ).enrich()
+        stage_criterion=MaxStages(2),
+    ).run()
     assert history.stages[-1].energy == pytest.approx(-4.0 / 3.0, rel=1e-5)
 
 
@@ -130,8 +130,8 @@ def test_fresh_optimizer_allows_several_phases_per_stage(make_model):
         make_model(),
         keep_optimizer=False,
         phases=[_adam(FixedIterations(5)), _lbfgs(FixedIterations(3))],
-        enrichment_criterion=MaxStages(2),
-    ).enrich()
+        stage_criterion=MaxStages(2),
+    ).run()
     for record in history.stages:
         assert record.phases == ["adam"] * 5 + ["lbfgs"] * 3
 
@@ -141,12 +141,12 @@ def test_final_lbfgs_reaches_the_rank_two_minimum(make_model):
     trainer = SimultaneousTrainer(
         model,
         phases=[_adam(FixedIterations(50))],
-        enrichment_criterion=MaxStages(2),
+        stage_criterion=MaxStages(2),
         final_phases=[
             _lbfgs(Stagnation(tol=1e-7, patience=0, no_improvement=None, max_iter=50))
         ],
     )
-    history = trainer.enrich()
+    history = trainer.run()
     assert model.decomposition.n_modes == 2
     # The final phase has its own optimizer, not the Adam kept across stages.
     assert isinstance(trainer.optimizer, torch.optim.LBFGS)
@@ -158,8 +158,8 @@ def test_algorithm_1_stops_by_itself(make_model):
     history = SimultaneousTrainer(
         make_model(),
         phases=[_adam(Stagnation(tol=1e-4), lr=0.05)],
-        enrichment_criterion=AnyOf(Usefulness(tol=1e-4), MaxStages(8)),
-    ).enrich()
+        stage_criterion=AnyOf(Usefulness(tol=1e-4), MaxStages(8)),
+    ).run()
     assert {s.stop_reason for s in history.stages} <= {"stagnated", "no_improvement"}
     # The second mode (needed by the rank-2 target) is judged useful, the
     # third is not. With lr = 0.1, Adam oscillates and the second mode is

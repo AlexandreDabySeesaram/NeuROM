@@ -28,7 +28,7 @@ class SimultaneousTrainer(PGDTrainer):
         SimultaneousTrainer(
             model,
             phases=[Phase(adam, Stagnation(tol=1e-4), "adam")],
-            enrichment_criterion=AnyOf(Usefulness(tol=1e-4), MaxStages(n_max)),
+            stage_criterion=AnyOf(Usefulness(tol=1e-4), MaxStages(n_max)),
             final_phases=[Phase(lbfgs, Stagnation(patience=0, no_improvement=None), "lbfgs")],
         )
 
@@ -37,7 +37,7 @@ class SimultaneousTrainer(PGDTrainer):
     mode did not help, and the final LBFGS is the second stage of §3.2.2. One
     difference: Algorithm 1 tests the end of the run inside the iteration loop,
     with its own patience ``max_stgn``; here it is tested between stages, so a
-    useless mode stops after the stage criterion's patience. The paper reports
+    useless mode stops after the phase criterion's patience. The paper reports
     the result insensitive to both patiences between 5 and 100.
 
     Worth expecting:
@@ -65,7 +65,7 @@ class SimultaneousTrainer(PGDTrainer):
         phases (list[Phase], optional): The phases of every stage; exactly one
             when ``keep_optimizer`` is True. See
             :class:`~neurom.training.base.PGDTrainer`.
-        enrichment_criterion, progress, final_phases: See
+        stage_criterion, progress, final_phases: See
             :class:`~neurom.training.base.PGDTrainer`. The final phases get
             fresh optimizers; give them a factory other than the stage
             phase's, or they would reuse its optimizer.

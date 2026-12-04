@@ -164,19 +164,19 @@ def test_nodes_numbered_in_order_of_first_appearance():
 
 
 @pytest.mark.parametrize(
-    "nodes",
+    ("nodes", "message"),
     [
-        "none",
-        [4],
-        [-1],
-        torch.tensor([False, True, False, False]),  # a mask, not indices
-        np.array([False, True, False, False]),
-        [1.7],
-        None,
+        ("none", '"all" or a sequence'),
+        ([4], "outside"),
+        ([-1], "outside"),
+        (torch.tensor([False, True, False, False]), "integer indices"),  # a mask
+        (np.array([False, True, False, False]), "integer indices"),
+        ([1.7], "integer indices"),
+        (None, "sequence of integer indices"),
     ],
 )
-def test_rejects_bad_nodes(nodes):
+def test_rejects_bad_nodes(nodes, message):
     positions, elements = bars(3)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=message):
         split_nodes(positions, elements, nodes)
